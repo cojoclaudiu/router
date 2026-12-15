@@ -39,12 +39,13 @@ lane even though the route renderer stops at the boundary.
 
 `isNotFoundMatch(match)` returns `true` when the match has `status: 'notFound'`
 or its `_notFound` flag is `true`. A root route or a route handling an unmatched
-URL can have `status: 'success'` and still show a not-found component.
+URL can have this flag even with `status: 'success'`. This checks the match
+itself, not whether an earlier boundary prevents it from rendering.
 
 ```ts
 import { isNotFoundMatch } from '@tanstack/react-router'
 
-const boundary = router.state.matches.find(isNotFoundMatch)
+const notFoundMatch = router.state.matches.find(isNotFoundMatch)
 ```
 
 To check a thrown value instead of a match, use [`isNotFound`](./isNotFoundFunction.md).

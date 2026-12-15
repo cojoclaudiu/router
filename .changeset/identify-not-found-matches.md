@@ -5,4 +5,4 @@
 '@tanstack/vue-router': minor
 ---
 
-Add `isNotFoundMatch(match)` to identify the route handling a not-found error, including when the route keeps its `'success'` status.
+Add `isNotFoundMatch(match)` to check for not-found state recorded during path matching or route loading, even when the match has `'success'` status.

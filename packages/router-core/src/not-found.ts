@@ -41,7 +41,7 @@ export function isNotFound(obj: any): obj is NotFoundError {
   return obj?.isNotFound === true
 }
 
-/** Determine if a route match is an active not-found boundary. */
+/** Check whether the router marked this match as not found. */
 export function isNotFoundMatch(
   match: Pick<AnyRouteMatch, 'status' | '_notFound'>,
 ): boolean {
