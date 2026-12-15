@@ -3,9 +3,14 @@ import { isNotFound } from '@tanstack/router-core'
 import { isServer } from '@tanstack/router-core/isServer'
 import { useSelector } from '@tanstack/react-store'
 import { CatchBoundary } from './CatchBoundary'
+import { matchContext } from './matchContext'
 import { useRouter } from './useRouter'
 import type { ErrorInfo } from 'react'
 import type { NotFoundError } from '@tanstack/router-core'
+
+export const catchNotFoundContext = React.createContext<string | undefined>(
+  undefined,
+)
 
 export function CatchNotFound(props: {
   fallback?: (error: NotFoundError) => React.ReactElement
@@ -18,17 +23,17 @@ export function CatchNotFound(props: {
     return <>{props.children}</>
   }
 
-  // TODO: Some way for the user to programmatically reset the not-found boundary?
+  // Reset on publication, not again when that navigation becomes idle.
   // eslint-disable-next-line react-hooks/rules-of-hooks -- condition is static
-  const pathname = useSelector(
-    router.stores.location,
-    (location) => location.pathname,
+  const generation = useSelector(
+    router.stores.matches,
+    (matches) => matches[0]?.abortController,
   )
   // eslint-disable-next-line react-hooks/rules-of-hooks -- condition is static
-  const status = useSelector(router.stores.status)
+  const routeId = React.useContext(matchContext)
   return (
     <CatchBoundary
-      getResetKey={() => `${pathname}-${status}`}
+      getResetKey={() => generation}
       _notFound={(error) => props.fallback?.(error)}
       onCatch={(error, errorInfo) => {
         if (isNotFound(error)) {
@@ -36,7 +41,9 @@ export function CatchNotFound(props: {
         }
       }}
     >
-      {props.children}
+      <catchNotFoundContext.Provider value={routeId ?? ''}>
+        {props.children}
+      </catchNotFoundContext.Provider>
     </CatchBoundary>
   )
 }

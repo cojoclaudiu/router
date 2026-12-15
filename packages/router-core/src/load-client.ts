@@ -1123,12 +1123,13 @@ export function _getBoundaryError(
   if (failure?.status !== 'error' || failure.index <= owner.index) {
     return
   }
-  let route = getRoute(router, failure)
-  while (route.id !== owner.routeId) {
-    if (errorComponent(router, route)) {
+  // A legacy notFoundRoute is appended to the presented branch even though
+  // its declared parent is the root. Follow the same order as chunk loading.
+  const ids = router.stores.ids.get()
+  for (let i = owner.index + 1; i <= failure.index; i++) {
+    if (errorComponent(router, router.routesById[ids[i]!])) {
       return
     }
-    route = route.parentRoute!
   }
   return failure
 }

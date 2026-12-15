@@ -287,6 +287,39 @@ test('useMatchRoute callback identity tracks route matching state', async () => 
   expect(result.current).toBe(previous)
 })
 
+test('a reused legacy notFoundRoute error uses the presented parent', async () => {
+  const root = createRootRoute({
+    component: Outlet,
+    errorComponent: ({ error }) => <p>Root: {String(error)}</p>,
+  })
+  const parent = createRoute({
+    getParentRoute: () => root,
+    path: '/parent',
+    errorComponent: ({ error }) => <p>{String(error)}</p>,
+  })
+  const known = createRoute({ getParentRoute: () => parent, path: '/known' })
+  const router = createRouter({
+    routeTree: root.addChildren([parent.addChildren([known])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/missing'] }),
+    notFoundRoute: createRoute({
+      getParentRoute: () => root,
+      path: '/404',
+      beforeLoad: () => {
+        throw new Error('legacy loader failed')
+      },
+    }),
+  })
+
+  render(<RouterProvider router={router} />)
+  expect(
+    await screen.findByText('Error: legacy loader failed'),
+  ).toBeInTheDocument()
+  await act(() => router.navigate({ href: '/missing' }))
+  expect(
+    await screen.findByText('Root: Error: legacy loader failed'),
+  ).toBeInTheDocument()
+})
+
 test('legacy notFoundRoute drops a stale parent layout after navigation', async () => {
   let legacyLoads = 0
   const root = createRootRoute({ component: Outlet })

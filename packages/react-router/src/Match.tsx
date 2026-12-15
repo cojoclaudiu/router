@@ -11,7 +11,7 @@ import { isServer } from '@tanstack/router-core/isServer'
 import { CatchBoundary, ErrorComponent } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { matchContext } from './matchContext'
-import { catchRouteNotFound, renderRouteNotFound } from './renderRouteNotFound'
+import { RouteNotFound, renderRouteNotFound } from './renderRouteNotFound'
 import { ScrollRestoration } from './scroll-restoration'
 import { ClientOnly } from './ClientOnly'
 import {
@@ -122,7 +122,7 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
         <CatchBoundary
           getResetKey={() => match}
           errorComponent={routeErrorComponent || undefined}
-          _notFound={(error) => catchRouteNotFound(router, route, error)}
+          _notFound={(error) => <RouteNotFound match={match} error={error} />}
           onCatch={(error, info) => {
             if (!isNotFound(error)) {
               if (process.env.NODE_ENV !== 'production') {

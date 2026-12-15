@@ -1722,6 +1722,8 @@ export class RouterCore<
       if (existingMatch) {
         match = {
           ...existingMatch,
+          // A reused notFoundRoute can follow a different number of layouts.
+          index,
           cause,
           search: previousMatch
             ? nullReplaceEqualDeep(previousMatch.search, preMatchSearch)

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { act, cleanup, render, screen } from '@testing-library/react'
 
 import {
+  CatchNotFound,
   Link,
   Outlet,
   RouterProvider,
@@ -444,6 +445,52 @@ test('defaultNotFoundComponent and notFoundComponent receives data props via spr
   const errorMessageComponent = await screen.findByTestId('message')
   expect(errorMessageComponent).toHaveTextContent(customData.message)
 })
+
+test.each([true, false])(
+  'CatchNotFound around the outlet wins before the layout fallback (configured: %s)',
+  async (configured) => {
+    const onCatch = vi.fn()
+    const pending = createControlledPromise<void>()
+    const root = createRootRoute({
+      beforeLoad: ({ location }) =>
+        location.pathname === '/next' ? pending : undefined,
+      notFoundComponent: configured ? () => <p>Layout fallback</p> : undefined,
+      component: () => (
+        <CatchNotFound
+          fallback={() => <p>Custom fallback</p>}
+          onCatch={onCatch}
+        >
+          <Outlet />
+        </CatchNotFound>
+      ),
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: () => {
+        throw notFound()
+      },
+    })
+    const next = createRoute({
+      getParentRoute: () => root,
+      path: 'next',
+      component: () => <p>Next</p>,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([child, next]),
+      history,
+    })
+    render(<RouterProvider router={router} />)
+    expect(await screen.findByText('Custom fallback')).toBeInTheDocument()
+    const navigation = router.navigate({ to: '/next' })
+    await act(async () => {
+      pending.resolve()
+      await navigation
+    })
+    expect(screen.getByText('Next')).toBeInTheDocument()
+    expect(onCatch).toHaveBeenCalledOnce()
+  },
+)
 
 test('component-thrown bare notFound renders current route notFoundComponent', async () => {
   const rootRoute = createRootRoute({

@@ -1,32 +1,46 @@
 import * as React from 'react'
-import { rootRouteId } from '@tanstack/router-core'
-import { DefaultGlobalNotFound } from './not-found'
+import { DefaultGlobalNotFound, catchNotFoundContext } from './not-found'
 import { matchContext } from './matchContext'
+import { useRouter } from './useRouter'
 import { wrapInNonRouteComponentContext } from './nonRouteComponentContext'
-import type { AnyRoute, AnyRouter, NotFoundError } from '@tanstack/router-core'
+import type {
+  AnyRoute,
+  AnyRouteMatch,
+  AnyRouter,
+  NotFoundError,
+} from '@tanstack/router-core'
 
-export function catchRouteNotFound(
-  router: AnyRouter,
-  route: AnyRoute,
-  error: NotFoundError,
-) {
-  const target: AnyRoute = error.routeId
-    ? router.routesById[
-        router.stores.byRoute.get(error.routeId)?.get()?.routeId ?? rootRouteId
-      ]
-    : route
-  let owner: AnyRoute | undefined = target
+export function RouteNotFound({
+  match,
+  error,
+}: {
+  match: AnyRouteMatch
+  error: NotFoundError
+}) {
+  const router = useRouter()
+  const explicit = React.useContext(catchNotFoundContext)
+  const ids = router.stores.ids.get()
+  const target = error.routeId
+    ? (router.stores.byRoute.get(error.routeId)?.get()?.index ?? 0)
+    : match.index
+  let index = target
   while (
-    owner &&
-    !owner.options.notFoundComponent &&
-    !(owner.isRoot && router.options.notFoundRoute)
+    index >= 0 &&
+    !router.routesById[ids[index]!].options.notFoundComponent
   ) {
-    owner = owner.parentRoute
+    index--
   }
-  owner ??= target
+  // A user boundary around the outlet sits inside that route's own boundary.
+  if (explicit !== undefined && (index < 0 || ids[index] === explicit)) {
+    throw error
+  }
+  if (index < 0) {
+    index = router.options.notFoundRoute ? 0 : target
+  }
+  const owner = router.routesById[ids[index]!]
   // Catch at the child in the owner's outlet to keep the layout mounted.
   // A directly targeted non-root route replaces its own component instead.
-  if (owner === route.parentRoute && (owner.isRoot || owner !== target)) {
+  if (index === match.index - 1 && (!index || index !== target)) {
     return (
       <matchContext.Provider value={owner.id}>
         <React.Suspense fallback={null}>
@@ -35,10 +49,10 @@ export function catchRouteNotFound(
       </matchContext.Provider>
     )
   }
-  if (owner !== route) {
+  if (index !== match.index) {
     throw error
   }
-  return renderRouteNotFound(router, route, error)
+  return renderRouteNotFound(router, owner, error)
 }
 
 /**
