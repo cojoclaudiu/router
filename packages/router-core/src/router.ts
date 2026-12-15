@@ -1012,7 +1012,7 @@ export function runRouteLifecycle(
     if (!matches.some((candidate) => candidate.routeId === match.routeId)) {
       ;(router.routesById as Record<string, AnyRoute>)[
         match.routeId
-      ]!.options.onLeave?.(match)
+      ]?.options.onLeave?.(match)
     }
   }
   for (const match of matches) {

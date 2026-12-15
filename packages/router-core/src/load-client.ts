@@ -1820,10 +1820,10 @@ export function commitMatches(
       if (match.status !== 'success' || superseded.has(match.id)) {
         continue
       }
-      const work = match as WorkMatch
-      const route = getRoute(router, work)
+      // A tree replacement can retire routes from the previous branch or cache.
+      const route: AnyRoute | undefined = router.routesById[match.routeId]
       if (
-        !route.options.loader ||
+        !route?.options.loader ||
         now - match.updatedAt >=
           (match.preload
             ? (route.options.preloadGcTime ??
