@@ -386,6 +386,36 @@ function normalizeLaneError(
   )
 }
 
+function navigateFrom(router: AnyRouter, location: ParsedLocation) {
+  return (opts: any) => router.navigate({ ...opts, _fromLocation: location })
+}
+
+function runRouteContext(
+  router: AnyRouter,
+  location: ParsedLocation,
+  matches: Array<AnyRouteMatch>,
+  match: AnyRouteMatch,
+  route: AnyRoute,
+  parentContext: AnyRouteMatch['context'],
+  controller: AbortController,
+  preload = false,
+) {
+  match._ctx =
+    route.options.context!({
+      params: match.params,
+      deps: match.loaderDeps,
+      context: parentContext,
+      location,
+      navigate: navigateFrom(router, location),
+      buildLocation: router.buildLocation,
+      cause: preload ? ('preload' as const) : match.cause,
+      abortController: controller,
+      preload,
+      matches,
+      routeId: route.id,
+    } satisfies RouteContextOptions<any, any, any, any, any>) || {}
+}
+
 async function contextualize(
   router: AnyRouter,
   lane: MatchedLane,
@@ -406,34 +436,20 @@ async function contextualize(
     // complete parent context for this route.
     const parentContext =
       matches[index - 1]?.context ?? router.options.context ?? {}
-    const common = {
-      params: match.params,
-      location,
-      navigate: (opts: any) =>
-        router.navigate({
-          ...opts,
-          _fromLocation: location,
-        }),
-      buildLocation: router.buildLocation,
-      cause: preload ? ('preload' as const) : match.cause,
-      abortController: options[0 /* controller */],
-      preload,
-      matches,
-      routeId: route.id,
-    }
     try {
-      // Reuse the route's cached contribution while rebuilding its inheritance.
-      const routeContext = (match._ctx ||= route.options.context
-        ? route.options.context({
-            ...common,
-            deps: match.loaderDeps,
-            context: parentContext,
-          } satisfies RouteContextOptions<any, any, any, any, any>) || {}
-        : undefined)
-      match.context = {
-        ...parentContext,
-        ...routeContext,
+      if (!match._ctx && route.options.context) {
+        runRouteContext(
+          router,
+          location,
+          matches,
+          match,
+          route,
+          parentContext,
+          match.abortController,
+          preload,
+        )
       }
+      match.context = { ...parentContext, ...match._ctx }
     } catch (cause) {
       releaseFlight(router, match)
       return [index, normalizeLaneError(router, lane, route, cause, options)]
@@ -462,7 +478,15 @@ async function contextualize(
     try {
       setFetching(router, match, 'beforeLoad', options[0 /* controller */])
       const value = beforeLoad({
-        ...common,
+        params: match.params,
+        location,
+        navigate: navigateFrom(router, location),
+        buildLocation: router.buildLocation,
+        cause: preload ? 'preload' : match.cause,
+        abortController: options[0 /* controller */],
+        preload,
+        matches,
+        routeId: route.id,
         search: match.search,
         context: match.context,
         ...router.options.additionalContext,
@@ -612,11 +636,7 @@ function getLoaderContext(
   return {
     params: match.params,
     location,
-    navigate: (opts: any) =>
-      router.navigate({
-        ...opts,
-        _fromLocation: location,
-      }),
+    navigate: navigateFrom(router, location),
     cause: preload ? ('preload' as const) : match.cause,
     abortController: controller,
     preload,
@@ -791,11 +811,12 @@ function createLoaderTask(
   const route = getRoute(router, match)
   const preload = !!options[3 /* preload */]
   const plannedCacheMatch = router._cache.get(match.id)
+  const hasData = 'loaderData' in match
   let configured
-  let reload = false
+  let reload = match.status !== 'success'
   let reloadFailure: LoaderOutcome | undefined
   try {
-    if (match.status === 'success') {
+    if (!reload) {
       configured = route.options.shouldReload
       if (typeof configured === 'function') {
         configured = configured(
@@ -812,16 +833,6 @@ function createLoaderTask(
       }
       if (options[0 /* controller */].signal.aborted) {
         reloadFailure = CANCELED_OUTCOME
-      }
-    }
-    if (!reloadFailure) {
-      // A 404 shell can be successful without an accepted loader result.
-      // Decide after lazy discovery, when the new outlet owner is known.
-      if (
-        match.status !== 'success' ||
-        (!match._notFound && route.options.loader && !('loaderData' in match))
-      ) {
-        reload = true
       } else {
         const staleAge =
           preload || match.preload
@@ -832,6 +843,8 @@ function createLoaderTask(
         reload = !!(
           match.invalid ||
           configured ||
+          // Leaving a 404 shell may require the first real loader result.
+          (!hasData && !match._notFound && route.options.loader) ||
           (configured === undefined &&
             Date.now() - match.updatedAt >= staleAge &&
             (options[5 /* forceStaleReload */] ||
@@ -872,7 +885,7 @@ function createLoaderTask(
     routeLoader &&
     reload &&
     match.status === 'success' &&
-    'loaderData' in match &&
+    hasData &&
     !preload &&
     !options[4 /* sync */] &&
     ((isLoaderFn ? undefined : routeLoader.staleReloadMode) ??
@@ -1393,7 +1406,8 @@ async function executeClientLane(
 ): Promise<LaneResult> {
   // A complete handoff already projected the server-selected boundary and
   // loaded its chunks. Only a partial handoff needs client work.
-  if (options[6 /* resolvedPrefix */] === matches.length) {
+  const prefix = options[6 /* resolvedPrefix */]
+  if (prefix === matches.length) {
     return [location, matches]
   }
   const matched = [location, matches as Array<WorkMatch>] as MatchedLane
@@ -1402,9 +1416,8 @@ async function executeClientLane(
   try {
     const presented = router.stores.matches.get()
     let plannedBoundary = matches.findIndex((match) => match._notFound)
-    const pendingError =
-      options[6 /* resolvedPrefix */] !== undefined &&
-      matches[plannedBoundary]?.error
+    const outlet = prefix === undefined ? undefined : matches[plannedBoundary]
+    const pendingError = outlet?.error
     if (
       router.options.notFoundMode !== 'root' &&
       plannedBoundary >= 0 &&
@@ -1442,7 +1455,7 @@ async function executeClientLane(
       }
     }
     const tasks: Array<LoaderTask> = []
-    const start = options[6 /* resolvedPrefix */] ?? 0
+    const start = prefix ?? 0
     let semanticParent = start
       ? Promise.resolve(matches[start - 1] as WorkMatch)
       : undefined
@@ -1524,8 +1537,8 @@ async function executeClientLane(
       )
     }
     reduced = await reduction
-    if (pendingError && matches[plannedBoundary]?._notFound) {
-      matches[plannedBoundary]!.error ??= pendingError
+    if (outlet?._notFound) {
+      outlet.error ??= pendingError
     }
   } catch (cause) {
     discardBackground(router, matched)
@@ -2322,6 +2335,7 @@ export async function hydrate(router: AnyRouter): Promise<void> {
   const previousPreflight = router._preflight
   router._preflight = controller
   previousPreflight?.abort()
+  const { signal } = controller
   // Only a new slot owner supersedes hydration.
   const isCurrent = () => router._preflight === controller
 
@@ -2330,10 +2344,10 @@ export async function hydrate(router: AnyRouter): Promise<void> {
   let handoffHistoryHref!: string
   let handoffHistoryState: unknown
   try {
-    await waitFor(
-      router.options.hydrate?.(dehydratedRouter!.dehydratedData),
-      controller.signal,
-    )
+    const hydration = router.options.hydrate?.(dehydratedRouter!.dehydratedData)
+    if (isPromise(hydration)) {
+      await waitFor(hydration, signal)
+    }
     if (!isCurrent()) {
       return
     }
@@ -2353,14 +2367,14 @@ export async function hydrate(router: AnyRouter): Promise<void> {
       router._preflight = undefined
     }
     controller.abort(cause)
-    if (cause !== controller.signal) {
+    if (cause !== signal) {
       throw cause
     }
   }
   if (!isCurrent()) {
     return
   }
-  const committed: Array<AnyRouteMatch> = []
+  let committed: Array<AnyRouteMatch> = []
   let pendingBoundary: number | undefined
   let verifiedAssetEnd = 0
   const retryFrom = (index: number) => {
@@ -2388,10 +2402,12 @@ export async function hydrate(router: AnyRouter): Promise<void> {
   // A longer server lane is valid only when the local match already caps the
   // branch at a global not-found boundary. Otherwise no transported work is
   // safe to attach to the shorter client lane.
+  const count = candidates.length
+  const transported = dehydratedMatches.length
   const shared =
-    dehydratedMatches.length > candidates.length
+    transported > count
       ? candidates.findIndex((match) => match._notFound) + 1
-      : dehydratedMatches.length
+      : transported
   while (
     verifiedAssetEnd < shared &&
     dehydratedMatches[verifiedAssetEnd]!.i ===
@@ -2402,69 +2418,59 @@ export async function hydrate(router: AnyRouter): Promise<void> {
   // A verified lazy boundary can supersede the eager URL miss. A shell or
   // mismatched suffix must not displace it.
   const last = dehydratedMatches[shared - 1]
-  const serverBoundary =
-    verifiedAssetEnd === shared && (last?.g || last?.s !== 'success')
-  function clearEagerMiss(matches: Array<AnyRouteMatch>) {
-    const eager = matches.find((match) => match._notFound)
+  const selected = last && (last.g || last.s !== 'success')
+  if (selected && verifiedAssetEnd === shared) {
+    const eager = candidates.find((match) => match._notFound)
     if (eager) {
       eager._notFound = false
     }
   }
-  if (serverBoundary) {
-    clearEagerMiss(candidates)
-  }
-  let isTerminal = false
+  let terminal = false
+  let outlet: AnyRouteMatch | undefined
+  const chunks: Array<Promise<boolean> | false | undefined> = []
   for (let index = 0; index < verifiedAssetEnd; index++) {
-    const candidate = candidates[index]!
+    const match = candidates[index]!
     const dehydrated = dehydratedMatches[index]!
-    const route = getRoute(router, candidate)
-    const { s: status, ssr } = dehydrated
-    candidate.invalid = !!dehydrated.invalid
+    const route = getRoute(router, match)
+    const { s: status, ssr, e: error } = dehydrated
+    match.invalid = !!dehydrated.invalid
     if (
       'l' in dehydrated ||
       (status === 'success' &&
-        !candidate.invalid &&
-        dehydrated.e === undefined &&
+        !match.invalid &&
+        error === undefined &&
         route.options.loader)
     ) {
-      candidate.loaderData = dehydrated.l
+      match.loaderData = dehydrated.l
     }
-    candidate.status = status
-    candidate.ssr = ssr
+    match.status = status
+    match.ssr = ssr
     route.options.ssr = ssr
-    candidate.updatedAt = dehydrated.u
-    candidate.error = dehydrated.e
-    candidate._notFound ||= dehydrated.g
-    if (status === 'pending') {
-      pendingBoundary ??= index
-      verifiedAssetEnd = index + 1
-      break
-    }
-
-    committed.push(candidate)
-    isTerminal = status !== 'success' || !!candidate._notFound
-    if (ssr === 'data-only' || (isTerminal && ssr === false)) {
+    match.updatedAt = dehydrated.u
+    match.error = error
+    match._notFound ||= dehydrated.g
+    const pending = status === 'pending'
+    terminal = status !== 'success' || !!match._notFound
+    if (pending || ssr === 'data-only' || (terminal && ssr === false)) {
       pendingBoundary ??= index
     }
-    if (isTerminal) {
-      verifiedAssetEnd = index + 1
-      break
+    if (pending) {
+      if (error) {
+        outlet = match
+      }
+    } else {
+      committed.push(match)
     }
-  }
-  if (!isTerminal && committed.length < candidates.length) {
-    pendingBoundary ??= committed.length
-  }
+    if (terminal) {
+      verifiedAssetEnd = index + 1
+    }
 
-  // Start imports together, but retire the suffix at the first failed route.
-  const chunks = []
-  for (let index = 0; index < verifiedAssetEnd; index++) {
-    const match = candidates[index]!
-    const route = getRoute(router, match)
+    // Start imports together, but retire the suffix in route order.
     try {
       let chunk
-      if (match.status === 'pending') {
+      if (pending) {
         // Fuzzy lookup can reveal a lazy pending component on the server.
-        if (index !== pendingBoundary || !dehydratedMatches[index]!.p) {
+        if (index !== pendingBoundary || !dehydrated.p) {
           break
         }
         chunk = loadRouteChunk(route, 'pendingComponent')
@@ -2475,27 +2481,28 @@ export async function hydrate(router: AnyRouter): Promise<void> {
         ])
       } else {
         chunk =
-          match.status === 'success'
+          status === 'success'
             ? loadRouteChunk(route)
             : loadBoundaryChunk(route, match)
       }
-      chunks.push(
-        chunk?.then(
+      if (chunk) {
+        chunks[index] = chunk.then(
           () => true,
           () => false,
-        ) ?? true,
-      )
+        )
+      }
     } catch {
-      chunks.push(false)
+      chunks[index] = false
     }
+  }
+  if (!terminal && committed.length < count) {
+    pendingBoundary ??= committed.length
   }
   let chunkFailure = 0
   try {
     for (; chunkFailure < chunks.length; chunkFailure++) {
-      const ready = chunks[chunkFailure]!
-      if (
-        !(isPromise(ready) ? await waitFor(ready, controller.signal) : ready)
-      ) {
+      const ready = chunks[chunkFailure]
+      if (ready === false || (ready && !(await waitFor(ready, signal)))) {
         break
       }
     }
@@ -2505,46 +2512,34 @@ export async function hydrate(router: AnyRouter): Promise<void> {
   if (!isCurrent()) {
     return
   }
-  if (chunkFailure < committed.length) {
+  if (chunkFailure < chunks.length) {
     retryFrom(chunkFailure)
   }
 
   // The first pending match is already visible, so prepare its route context
   // without granting its beforeLoad or loader any hydration authority.
-  const contextEnd = Math.max(
+  const contextEnd =
     pendingBoundary === committed.length
       ? committed.length + 1
-      : committed.length,
-    // `chunks.length` keeps the pre-retry committed length, so a smaller
-    // `chunkFailure` is the exclusive bound of the verified context prefix.
-    chunkFailure < chunks.length ? chunkFailure : verifiedAssetEnd,
-  )
+      : chunkFailure < chunks.length
+        ? chunkFailure
+        : verifiedAssetEnd
   for (let index = 0; index < contextEnd; index++) {
     const match = candidates[index]!
     const route = getRoute(router, match)
     const parentContext =
       candidates[index - 1]?.context ?? router.options.context ?? {}
-    let routeContext
     if (route.options.context) {
       try {
-        routeContext = match._ctx =
-          route.options.context({
-            deps: match.loaderDeps,
-            params: match.params,
-            context: parentContext,
-            location,
-            navigate: (opts: any) =>
-              router.navigate({
-                ...opts,
-                _fromLocation: location,
-              }),
-            buildLocation: router.buildLocation,
-            cause: match.cause,
-            abortController: controller,
-            preload: false,
-            matches: candidates,
-            routeId: route.id,
-          }) || {}
+        runRouteContext(
+          router,
+          location,
+          candidates,
+          match,
+          route,
+          parentContext,
+          controller,
+        )
       } catch {
         if (!isCurrent()) {
           return
@@ -2562,31 +2557,25 @@ export async function hydrate(router: AnyRouter): Promise<void> {
     }
     match.context = {
       ...parentContext,
-      ...routeContext,
+      ...match._ctx,
       ...(committed[index] && dehydratedMatches[index]!.b),
     }
   }
 
-  await projectLane(
-    router,
-    [location, candidates],
-    controller.signal,
-    verifiedAssetEnd,
-  )
+  await projectLane(router, [location, candidates], signal, verifiedAssetEnd)
   if (!isCurrent()) {
     return
   }
-  const committedMatches =
-    isTerminal &&
+  if (
+    terminal &&
     committed.length === shared &&
-    (serverBoundary ||
-      dehydratedMatches.length >= candidates.length ||
-      router.options.notFoundMode === 'root')
-      ? candidates
-      : committed
-  const needsClientLoad =
-    pendingBoundary !== undefined || committedMatches.length < candidates.length
-  let presented = needsClientLoad ? candidates : committedMatches
+    (selected || transported >= count || router.options.notFoundMode === 'root')
+  ) {
+    committed = candidates
+  }
+  const prefix = committed.length
+  const needsClientLoad = pendingBoundary !== undefined || prefix < count
+  let presented = candidates
   let dataOnlyAssetEnd: number | undefined
   if (pendingBoundary !== undefined) {
     const boundary = presented[pendingBoundary]!
@@ -2612,9 +2601,9 @@ export async function hydrate(router: AnyRouter): Promise<void> {
       router.latestLocation.href === location.href &&
       historyLocation.href === handoffHistoryHref &&
       historyLocation.state === handoffHistoryState &&
-      router._committed === committedMatches &&
+      router._committed === committed &&
       verifiedAssetEnd &&
-      !controller.signal.aborted
+      !signal.aborted
       ? controller
       : undefined
   }
@@ -2627,68 +2616,61 @@ export async function hydrate(router: AnyRouter): Promise<void> {
       // `finish` is single-use. Consume the slot before validating or moving
       // resources so reentrant work cannot claim the same handoff.
       router._handoff = undefined
-      const prefix = committedMatches.length
       if (
         !matches ||
         !claim() ||
-        matches.length !== candidates.length ||
-        committedMatches.some((match, index) => match.id !== matches[index]?.id)
+        matches.length !== count ||
+        committed.some((match, index) => match.id !== matches[index]!.id)
       ) {
         controller.abort()
         return
       }
-      let handoffAssetEnd = dataOnlyAssetEnd
-      if (handoffAssetEnd !== undefined) {
-        for (let index = prefix; index < handoffAssetEnd; index++) {
-          if (candidates[index]?.id !== matches[index]?.id) {
-            handoffAssetEnd = index > pendingBoundary! + 1 ? index : undefined
-            break
-          }
+      // Only a pending outlet failure can own the boundary without owning
+      // loader data. Other partial handoffs use the new matcher's fuzzy miss.
+      if (outlet) {
+        const pending = matches[outlet.index]!
+        if (pending.id === outlet.id) {
+          pending.error = outlet.error
+        } else {
+          outlet = undefined
         }
       }
-      const clones = committedMatches.map((match, index) => ({
-        ...match,
-        // If reconstruction stopped early, retain the rematch's fuzzy miss.
-        _notFound:
-          committedMatches === candidates
-            ? match._notFound
-            : matches[index]!._notFound,
-      }))
-      if (handoffAssetEnd !== undefined) {
-        clones[pendingBoundary!]!._assetEnd = handoffAssetEnd
-      }
-      transferMatchResources(router, matches.splice(0, prefix, ...clones))
-      for (let index = prefix; index < matches.length; index++) {
+      const replaced = matches.slice(0, prefix)
+      for (let index = 0; index < count; index++) {
         const match = matches[index]!
-        const hydrated = candidates[index]
-        if (hydrated?.id === match.id) {
-          if (hydrated._ctx) {
-            match._ctx = hydrated._ctx
-          }
-          if (
-            hydrated.status === 'pending' &&
-            hydrated._notFound &&
-            hydrated.error
-          ) {
-            clearEagerMiss(matches)
-            match._notFound = true
-            match.error = hydrated.error
+        const hydrated = candidates[index]!
+        if (index < prefix) {
+          matches[index] = { ...hydrated }
+        } else {
+          match.abortController = controller
+          if (hydrated.id === match.id) {
+            match._ctx = hydrated._ctx ?? match._ctx
+          } else if (dataOnlyAssetEnd && index < dataOnlyAssetEnd) {
+            dataOnlyAssetEnd = index
           }
         }
-        match.abortController = controller
+        if (prefix < count) {
+          matches[index]!._notFound = outlet
+            ? hydrated._notFound
+            : match._notFound
+        }
       }
+      if (dataOnlyAssetEnd) {
+        matches[pendingBoundary!]!._assetEnd = dataOnlyAssetEnd
+      }
+      transferMatchResources(router, replaced)
       return prefix
     },
   ]
-  router._committed = committedMatches
-  router._lifecycleEnd = lifecycleEnd(committedMatches)
+  router._committed = committed
+  router._lifecycleEnd = lifecycleEnd(committed)
   router._handoff = handoff
   router._preflight = undefined
   router.batch(() => {
     router.stores.setMatches(presented)
     router.stores.status.set('idle')
     if (!needsClientLoad) {
-      router.stores.resolvedLocation.set(router.stores.location.get())
+      router.stores.resolvedLocation.set(location)
     }
   })
 }
