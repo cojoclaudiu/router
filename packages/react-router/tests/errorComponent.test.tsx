@@ -292,55 +292,6 @@ test('the first render after load shows the lazy ancestor error component', asyn
       return { default: MyErrorComponent }
     }),
   })
-
-  test.each([false, 'data-only'] as const)(
-    'SSR keeps the layout above a child with ssr: %s',
-    async (ssr) => {
-      const root = createRootRoute({
-        shellComponent: ({ children }) => (
-          <>
-            {children}
-            <Scripts />
-          </>
-        ),
-        component: () => (
-          <main>
-            <Outlet />
-          </main>
-        ),
-        errorComponent: MyErrorComponent,
-      })
-      const child = createRoute({
-        getParentRoute: () => root,
-        path: '/',
-        ssr,
-        beforeLoad: throwFn,
-        pendingComponent: () => <p>Waiting for client</p>,
-      })
-      const response = await createRequestHandler({
-        request: new Request('http://localhost/'),
-        createRouter: () =>
-          createRouter({
-            routeTree: root.addChildren([child]),
-            isServer: true,
-          }),
-      })(({ router, responseHeaders }) =>
-        renderRouterToString({
-          router,
-          responseHeaders,
-          children: <RouterServer router={router} />,
-        }),
-      )
-      expect(response.status).toBe(ssr === false ? 200 : 500)
-      const html = new DOMParser().parseFromString(
-        await response.text(),
-        'text/html',
-      )
-      expect(html.querySelector('main')?.textContent).toContain(
-        'Waiting for client',
-      )
-    },
-  )
   const child = createRoute({
     getParentRoute: () => parent,
     path: 'child',
@@ -354,6 +305,85 @@ test('the first render after load shows the lazy ancestor error component', asyn
   await router.load()
   render(<RouterProvider router={router} />)
   expect(screen.getByText('Error: error thrown')).toBeInTheDocument()
+})
+
+test.each([false, 'data-only'] as const)(
+  'SSR keeps the layout above a child with ssr: %s',
+  async (ssr) => {
+    const root = createRootRoute({
+      shellComponent: ({ children }) => (
+        <>
+          {children}
+          <Scripts />
+        </>
+      ),
+      component: () => (
+        <main>
+          <Outlet />
+        </main>
+      ),
+      errorComponent: MyErrorComponent,
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      ssr,
+      beforeLoad: throwFn,
+      pendingComponent: () => <p>Waiting for client</p>,
+    })
+    const response = await createRequestHandler({
+      request: new Request('http://localhost/'),
+      createRouter: () =>
+        createRouter({ routeTree: root.addChildren([child]), isServer: true }),
+    })(({ router, responseHeaders }) =>
+      renderRouterToString({
+        router,
+        responseHeaders,
+        children: <RouterServer router={router} />,
+      }),
+    )
+    expect(response.status).toBe(ssr === false ? 200 : 500)
+    const html = new DOMParser().parseFromString(
+      await response.text(),
+      'text/html',
+    )
+    expect(html.querySelector('main')?.textContent).toContain(
+      'Waiting for client',
+    )
+  },
+)
+
+test('the ancestor boundary retries a failed background child loader', async () => {
+  const refresh = createControlledPromise<string>()
+  const handler = vi
+    .fn<() => Promise<string>>()
+    .mockResolvedValueOnce('Initial')
+    .mockReturnValueOnce(refresh)
+    .mockResolvedValue('Recovered')
+  const onCatch = vi.fn()
+  const root = createRootRoute({
+    component: Outlet,
+    errorComponent: ({ reset }) => <button onClick={reset}>Retry</button>,
+    onCatch,
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    loader: { staleReloadMode: 'background', handler },
+    component: () => <p>{child.useLoaderData()}</p>,
+  })
+  const router = createRouter({ routeTree: root.addChildren([child]), history })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('Initial')).toBeInTheDocument()
+  const reload = router.invalidate()
+  await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2))
+  await act(async () => {
+    refresh.reject(new Error('background failure'))
+    await reload
+  })
+  fireEvent.click(await screen.findByText('Retry'))
+  expect(await screen.findByText('Recovered')).toBeInTheDocument()
+  expect(onCatch).toHaveBeenCalledOnce()
 })
 
 test('global catch boundary resets when a background child generation recovers', async () => {

@@ -15,6 +15,7 @@ import {
   isNotFoundMatch,
   notFound,
   rootRouteId,
+  useMatch,
 } from '../src'
 import {
   RouterServer,
@@ -489,15 +490,18 @@ test.each([
   ['/parent', '/parent', false],
   ['/parent/layout', '/parent', true],
   [rootRouteId, rootRouteId, false],
+  [undefined, '/parent/layout/child', true],
 ] as const)(
   'render-time notFound targeting %s uses the correct layout and leaves matches alone',
   async (routeId, owner, keepParent) => {
     const onCatch = vi.fn()
     const missing = Object.freeze(notFound({ routeId, data: 'missing' }))
+    const useDefault = owner === '/parent/layout/child'
     function Missing(props: NotFoundRouteProps) {
+      const match = useMatch({ strict: false })
       return (
         <p>
-          {props.routeId}: {String(props.data)}
+          {match.routeId}: {props.routeId}: {String(props.data)}
         </p>
       )
     }
@@ -507,7 +511,7 @@ test.each([
           <Outlet />
         </main>
       ),
-      notFoundComponent: Missing,
+      notFoundComponent: useDefault ? undefined : Missing,
     })
     const parent = createRoute({
       getParentRoute: () => root,
@@ -517,7 +521,7 @@ test.each([
           <Outlet />
         </section>
       ),
-      notFoundComponent: Missing,
+      notFoundComponent: useDefault ? undefined : Missing,
     })
     const layout = createRoute({
       getParentRoute: () => parent,
@@ -542,14 +546,18 @@ test.each([
       ]),
       history,
       defaultErrorComponent: () => <p>Wrong default boundary</p>,
+      defaultNotFoundComponent: Missing,
       defaultOnCatch: onCatch,
     })
     render(<RouterProvider router={router} />)
+    await act(() => router.navigate({ to: '/parent/layout' }))
+    const article = await screen.findByRole('article')
+    const section = article.closest('section')
     await act(() => router.navigate({ to: '/parent/layout/child' }))
-    const fallback = await screen.findByText(`${owner}: missing`)
+    const fallback = await screen.findByText(`${owner}: ${owner}: missing`)
     expect(fallback.closest('main')).not.toBeNull()
-    expect(!!fallback.closest('section')).toBe(keepParent)
-    expect(fallback.closest('article')).toBeNull()
+    expect(fallback.closest('section')).toBe(keepParent ? section : null)
+    expect(fallback.closest('article')).toBe(useDefault ? article : null)
     expect(router.state.matches.some(isNotFoundMatch)).toBe(false)
     expect(onCatch).not.toHaveBeenCalled()
     await act(() => router.navigate({ to: '/parent/layout' }))

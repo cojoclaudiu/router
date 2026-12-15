@@ -1,6 +1,5 @@
-import { useId } from 'react'
+import { StrictMode, useId } from 'react'
 import { hydrateRoot } from 'react-dom/client'
-import { renderToString } from 'react-dom/server'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { hydrate } from '@tanstack/router-core/ssr/client'
@@ -8,15 +7,23 @@ import { dehydrateSsrMatchId } from '../../router-core/src/ssr/ssr-match-id'
 import {
   Outlet,
   RouterProvider,
+  Scripts,
+  createControlledPromise,
   createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
   lazyRouteComponent,
 } from '../src'
-import type { ErrorComponentProps } from '../src'
+import {
+  RouterServer,
+  createRequestHandler,
+  renderRouterToString,
+} from '../src/ssr/server'
+import { readServerDocument } from './utils'
 import type { AnyRouteMatch } from '@tanstack/router-core'
 import type { TsrSsrGlobal } from '@tanstack/router-core/ssr/client'
+import type { ErrorComponentProps } from '../src'
 
 function bootstrap(
   matches: Array<{
@@ -53,6 +60,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   delete window.$_TSR
+  delete (window as Window & { $R?: unknown }).$R
 })
 
 describe('hydration terminal lane', () => {
@@ -61,7 +69,12 @@ describe('hydration terminal lane', () => {
     async (boundary) => {
       const onCatch = vi.fn()
       const onRecoverableError = vi.fn()
-      let failed = true
+      const retry = createControlledPromise<string>()
+      const loader = vi
+        .fn(() => retry)
+        .mockImplementationOnce(() => {
+          throw new Error('loader failed')
+        })
 
       function Failure({ error, reset }: ErrorComponentProps) {
         const id = useId()
@@ -75,6 +88,12 @@ describe('hydration terminal lane', () => {
       function makeRouter(isServer: boolean) {
         const lazy = lazyRouteComponent(async () => ({ default: Failure }))
         const root = createRootRoute({
+          shellComponent: ({ children }) => (
+            <>
+              {children}
+              <Scripts />
+            </>
+          ),
           component: () => (
             <main>
               <Outlet />
@@ -94,13 +113,8 @@ describe('hydration terminal lane', () => {
         const child = createRoute({
           getParentRoute: () => parent,
           path: 'child',
-          loader: () => {
-            if (failed) {
-              throw new Error('loader failed')
-            }
-            return 'ready'
-          },
-          component: () => <p>Recovered</p>,
+          loader,
+          component: () => <p>{child.useLoaderData()}</p>,
           errorComponent:
             boundary === 'ancestor'
               ? false
@@ -118,30 +132,51 @@ describe('hydration terminal lane', () => {
         })
       }
 
-      const server = makeRouter(true)
       const container = document.createElement('div')
+      let response: Response
       vi.stubGlobal('window', undefined)
       try {
-        await server.load()
-        container.innerHTML = renderToString(<RouterProvider router={server} />)
+        response = await createRequestHandler({
+          request: new Request('http://localhost/parent/child'),
+          createRouter: () => makeRouter(true),
+        })(({ router, responseHeaders }) =>
+          renderRouterToString({
+            router,
+            responseHeaders,
+            children: (
+              <html>
+                <body>
+                  <RouterServer router={router} />
+                </body>
+              </html>
+            ),
+          }),
+        )
       } finally {
         vi.unstubAllGlobals()
       }
-      // Scroll restoration removes its script before hydration in the browser.
-      container.querySelector('script')?.remove()
+      expect(response.status).toBe(500)
+      container.innerHTML = readServerDocument(
+        await response.text(),
+      ).body.innerHTML
       const button = container.querySelector('main button')!
       expect(button).toHaveTextContent('loader failed')
       expect(!!button.closest('section')).toBe(boundary !== 'ancestor')
       expect(onCatch).not.toHaveBeenCalled()
 
-      bootstrap(server.state.matches.map((match) => ({ match, ...match })))
       const client = makeRouter(false)
       await hydrate(client)
       let root!: ReturnType<typeof hydrateRoot>
       await act(async () => {
-        root = hydrateRoot(container, <RouterProvider router={client} />, {
-          onRecoverableError,
-        })
+        root = hydrateRoot(
+          container,
+          <StrictMode>
+            <RouterProvider router={client} />
+          </StrictMode>,
+          {
+            onRecoverableError,
+          },
+        )
       })
       try {
         expect(onRecoverableError).not.toHaveBeenCalled()
@@ -152,12 +187,18 @@ describe('hydration terminal lane', () => {
           'success',
           'error',
         ])
-        failed = false
+        expect(loader).toHaveBeenCalledOnce()
         await act(async () => {
           fireEvent.click(button)
         })
+        await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
+        await act(async () => {
+          retry.resolve('Recovered')
+        })
         await vi.waitFor(() => expect(container).toHaveTextContent('Recovered'))
+        expect(onCatch).toHaveBeenCalledOnce()
       } finally {
+        retry.resolve('Recovered')
         await act(() => root.unmount())
       }
     },
