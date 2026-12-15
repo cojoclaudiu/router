@@ -106,6 +106,42 @@ test('a loaderless server parent resolves before its child loader starts', async
   expect(order).toEqual(['parent', 'child tick'])
 })
 
+test('SSR publishes loaderless matches between child loader entry and its first continuation', async () => {
+  let matches!: Array<AnyRouteMatch>
+  const statuses: Array<Array<string>> = []
+  const rootRoute = new BaseRootRoute({
+    beforeLoad: (ctx) => {
+      matches = ctx.matches
+    },
+  })
+  const parentRoute = new BaseRoute({
+    getParentRoute: () => rootRoute,
+    path: '/parent',
+    beforeLoad: () => ({}),
+  })
+  const childRoute = new BaseRoute({
+    getParentRoute: () => parentRoute,
+    path: '/child',
+    loader: async ({ parentMatchPromise }) => {
+      statuses.push(matches.map((match) => match.status))
+      await parentMatchPromise
+      statuses.push(matches.map((match) => match.status))
+    },
+  })
+  const router = createTestRouter({
+    routeTree: rootRoute.addChildren([parentRoute.addChildren([childRoute])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+    isServer: true,
+  })
+
+  await router.load()
+
+  expect(statuses).toEqual([
+    ['pending', 'pending', 'pending'],
+    ['success', 'success', 'pending'],
+  ])
+})
+
 test('server loader can read a loaderless parent snapshot after projection', async () => {
   let readParent!: () => Promise<AnyRouteMatch>
   const rootRoute = new BaseRootRoute({ loader: () => 'root data' })
