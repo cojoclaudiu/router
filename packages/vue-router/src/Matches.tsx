@@ -1,12 +1,11 @@
 import * as Vue from 'vue'
 import { isServer } from '@tanstack/router-core/isServer'
 import { useSelector } from '@tanstack/vue-store'
-import { CatchBoundary } from './CatchBoundary'
+import { VueErrorBoundary } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { useTransitionerSetup } from './Transitioner'
 import { routeIdContext } from './matchContext'
-import { Match } from './Match'
-import { renderInNonRouteComponentContext } from './nonRouteComponentContext'
+import { Match, renderPending } from './Match'
 import type {
   AnyRouter,
   DeepPartial,
@@ -40,16 +39,6 @@ export const Matches = Vue.defineComponent({
     useTransitionerSetup()
 
     return () => {
-      const pendingElement = router.options.defaultPendingComponent
-        ? process.env.NODE_ENV !== 'production'
-          ? renderInNonRouteComponentContext(
-              router.options.defaultPendingComponent,
-              undefined,
-              'pendingComponent',
-            )
-          : Vue.h(router.options.defaultPendingComponent)
-        : null
-
       // Do not render a root Suspense during SSR or hydrating from SSR
       const inner =
         (isServer ?? router.isServer) ||
@@ -57,7 +46,7 @@ export const Matches = Vue.defineComponent({
           ? Vue.h(MatchesInner)
           : Vue.h(
               Vue.Suspense,
-              { fallback: pendingElement },
+              { fallback: renderPending(router) },
               {
                 default: () => Vue.h(MatchesInner),
               },
@@ -100,36 +89,44 @@ const MatchesInner = Vue.defineComponent({
           }
         : undefined
 
-    if (isServer ?? router.isServer) {
-      // Vue cannot re-render a server boundary. Keep the rendered shells
-      // and let the global fallback take over on the client.
-      if (!router.options.disableGlobalCatchBoundary) {
-        Vue.onErrorCaptured((error) => {
-          onCatch?.(error)
-          return false
-        })
-      }
-      const routeId = router.stores.ids.get()[0]
-      return () => (routeId ? Vue.h(Match, { routeId }) : Vue.h('div'))
+    const matches =
+      (isServer ?? router.isServer)
+        ? undefined
+        : useSelector(router.stores.matches)
+    const rootId =
+      (isServer ?? router.isServer)
+        ? undefined
+        : Vue.computed(() => matches!.value[0]?.routeId)
+    // Preserve the outer shells on the server. Only the client can retry.
+    if (
+      (isServer ?? router.isServer) &&
+      !router.options.disableGlobalCatchBoundary
+    ) {
+      Vue.onErrorCaptured((error) => {
+        onCatch?.(error)
+        return false
+      })
     }
 
-    const matches = useSelector(router.stores.matches)
-    const routeId = Vue.computed(() => matches.value[0]?.routeId)
-
     return () => {
-      const childElement = routeId.value
-        ? Vue.h(Match, { routeId: routeId.value })
-        : Vue.h('div')
+      const routeId =
+        (isServer ?? router.isServer)
+          ? router.stores.ids.get()[0]
+          : rootId!.value
+      const childElement = routeId ? Vue.h(Match, { routeId }) : Vue.h('div')
 
       // If disableGlobalCatchBoundary is true, don't wrap in CatchBoundary
-      if (router.options.disableGlobalCatchBoundary) {
+      if (
+        (isServer ?? router.isServer) ||
+        router.options.disableGlobalCatchBoundary
+      ) {
         return childElement
       }
 
-      return CatchBoundary({
-        getResetKey: () => matches.value,
+      return Vue.h(VueErrorBoundary, {
+        resetKey: matches!.value,
         errorComponent: errorComponentFn,
-        onCatch,
+        onError: onCatch,
         children: childElement,
       })
     }

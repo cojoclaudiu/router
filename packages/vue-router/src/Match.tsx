@@ -30,15 +30,24 @@ import type {
   RootRouteOptions,
 } from '@tanstack/router-core'
 
-function renderPending(router: AnyRouter, route: AnyRoute) {
+export function renderPending(router: AnyRouter, route?: AnyRoute) {
   const Pending =
-    route.options.pendingComponent ?? router.options.defaultPendingComponent
+    route?.options.pendingComponent ?? router.options.defaultPendingComponent
   if (!Pending) {
     return
   }
   return process.env.NODE_ENV !== 'production'
     ? renderInNonRouteComponentContext(Pending, undefined, 'pendingComponent')
     : Vue.h(Pending)
+}
+
+function routeErrorComponent(router: AnyRouter, route: AnyRoute) {
+  return route.options.errorComponent ?? router.options.defaultErrorComponent
+}
+
+function reportError(router: AnyRouter, route: AnyRoute, error: unknown) {
+  const onCatch = route.options.onCatch ?? router.options.defaultOnCatch
+  onCatch?.(error)
 }
 
 function wrapNotFound(
@@ -86,16 +95,15 @@ export const Match = Vue.defineComponent({
     const router = useRouter()
     const store = router.stores.getMatchStore(routeId)
     const activeMatch =
-      (isServer ?? router.isServer)
-        ? { value: store.get() }
-        : useSelector(store)
+      (isServer ?? router.isServer) ? undefined : useSelector(store)
     Vue.provide(routeIdContext, routeId)
     if (!(isServer ?? router.isServer)) {
       provideLinkLocation(router, routeId)
     }
 
     return () => {
-      const match = activeMatch.value
+      const match =
+        (isServer ?? router.isServer) ? store.get() : activeMatch!.value
       if (!match) {
         return null
       }
@@ -103,15 +111,14 @@ export const Match = Vue.defineComponent({
       const Shell =
         route.isRoot && (route.options as RootRouteOptions).shellComponent
       const renderContent = () => {
-        const errorComponent =
-          route.options.errorComponent ?? router.options.defaultErrorComponent
+        const errorComponent = routeErrorComponent(router, route)
         const notFoundComponent = routeNotFoundComponent(router, route)
         let content: VNode
         if (match.ssr === false || match.ssr === 'data-only') {
           const fallback = renderPending(router, route)
           content =
             (isServer ?? router.isServer)
-              ? (fallback ?? Vue.createCommentVNode())
+              ? (fallback ?? Vue.h(Vue.Comment))
               : Vue.h(
                   ClientOnly,
                   { fallback },
@@ -143,7 +150,7 @@ export const Match = Vue.defineComponent({
               if (process.env.NODE_ENV !== 'production') {
                 console.warn(`Warning: Error in route match: ${match.id}`)
               }
-              ;(route.options.onCatch ?? router.options.defaultOnCatch)?.(error)
+              reportError(router, route, error)
             },
             children: content,
           })
@@ -152,7 +159,7 @@ export const Match = Vue.defineComponent({
         const rootChild = route.parentRoute?.id === rootRouteId
         // A root-owned error replaces the outlet that normally emits the
         // script. In a shell, use the shell's slot instead.
-        if (
+        const script =
           (isServer ?? router.isServer) &&
           router.options.scrollRestoration &&
           (rootChild ||
@@ -162,15 +169,16 @@ export const Match = Vue.defineComponent({
                 ? match
                 : _getBoundaryError(router, match)
               )?.ssr === true))
-        ) {
-          const script = getScrollRestorationScriptForRouter(router)
-          if (script) {
-            const children = [content, Vue.h(ScriptOnce, { children: script })]
-            return rootChild ? Vue.h(Vue.Fragment, null, children) : children
-          }
-        }
+            ? getScrollRestorationScriptForRouter(router)
+            : null
         // ScriptOnce removes itself before hydration, leaving no placeholder.
-        return rootChild ? Vue.h(Vue.Fragment, null, [content]) : content
+        if (!rootChild && !script) {
+          return content
+        }
+        const children = script
+          ? [content, Vue.h(ScriptOnce, { children: script })]
+          : [content]
+        return rootChild ? Vue.h(Vue.Fragment, null, children) : children
       }
       return Shell
         ? Vue.h(Shell as Vue.Component, null, { default: renderContent })
@@ -186,14 +194,12 @@ const MatchInner = Vue.defineComponent({
   },
   setup(props) {
     const router = useRouter()
-    const routeId = props.match.routeId
-    const route: AnyRoute = router.routesById[routeId]
+    const route: AnyRoute = router.routesById[props.match.routeId]
 
     // A child can fail or recover without publishing a new parent match.
     // Only mounted error boundaries need to observe those publications.
     const descendant =
-      !(isServer ?? router.isServer) &&
-      (route.options.errorComponent ?? router.options.defaultErrorComponent)
+      !(isServer ?? router.isServer) && routeErrorComponent(router, route)
         ? useSelector(router.stores.matches, () =>
             _getBoundaryError(router, props.match),
           )
@@ -206,9 +212,7 @@ const MatchInner = Vue.defineComponent({
             failure &&
             failure.abortController !== previous?.abortController
           ) {
-            const onCatch =
-              route.options.onCatch ?? router.options.defaultOnCatch
-            onCatch?.(failure.error)
+            reportError(router, route, failure.error)
           }
         },
         { immediate: true },
@@ -221,8 +225,7 @@ const MatchInner = Vue.defineComponent({
         return renderRouteNotFound(router, route, match.error)
       }
 
-      const errorComponent =
-        route.options.errorComponent ?? router.options.defaultErrorComponent
+      const errorComponent = routeErrorComponent(router, route)
       const failure =
         match.status === 'error'
           ? match
@@ -307,45 +310,47 @@ export const Outlet = Vue.defineComponent({
     const routeId = Vue.inject(routeIdContext)!
     const route = router.routesById[routeId]!
     const store = router.stores.getMatchStore(routeId)
-    if (isServer ?? router.isServer) {
-      const parent = store.get()!
-      const child = router.stores.ids.get()[parent.index + 1]
-      return () =>
-        parent._notFound
-          ? renderRouteNotFound(router, route, parent.error)
-          : child
-            ? Vue.h(Match, { routeId: child })
-            : null
-    }
-
-    const custom = Vue.inject(catchNotFoundContext, undefined) === routeId
-    const parentMatch = useSelector(store, (match) =>
-      match?._notFound || (!custom && routeNotFoundComponent(router, route))
-        ? match
-        : undefined,
-    )
-    const childRouteId = useSelector(router.stores.ids, (ids) => {
-      const index = ids.indexOf(routeId)
-      return index < 0 ? undefined : ids[index + 1]
-    })
+    const custom =
+      !(isServer ?? router.isServer) &&
+      Vue.inject(catchNotFoundContext, undefined) === routeId
+    const parentMatch =
+      (isServer ?? router.isServer)
+        ? undefined
+        : useSelector(store, (match) =>
+            match?._notFound ||
+            (!custom && routeNotFoundComponent(router, route))
+              ? match
+              : undefined,
+          )
+    const childRouteId =
+      (isServer ?? router.isServer)
+        ? undefined
+        : useSelector(router.stores.ids, (ids) => {
+            const parent = store.get()
+            return parent && ids[parent.index + 1]
+          })
     return () => {
-      const parent = parentMatch.value
+      const parent =
+        (isServer ?? router.isServer) ? store.get() : parentMatch!.value
       if (parent?._notFound) {
         return renderRouteNotFound(router, route, parent.error)
       }
-      const child = childRouteId.value
+      const child =
+        (isServer ?? router.isServer)
+          ? router.stores.ids.get()[parent!.index + 1]
+          : childRouteId!.value
       if (!child) {
         return null
       }
-      if (custom) {
-        return Vue.h(Match, {
-          routeId: child,
-          key: child,
-          onVnodeBeforeUnmount: retireOutletChild,
-        })
+      const props: Vue.VNodeProps & { routeId: string } = {
+        routeId: child,
+        key: child,
       }
-      const content = Vue.h(Match, { routeId: child, key: child })
-      return parent
+      if (custom) {
+        props.onVnodeBeforeUnmount = retireOutletChild
+      }
+      const content = Vue.h(Match, props)
+      return !(isServer ?? router.isServer) && parent
         ? wrapNotFound(router, route, parent, content, child)
         : content
     }

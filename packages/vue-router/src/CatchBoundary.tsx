@@ -82,7 +82,7 @@ export const VueErrorBoundary = Vue.defineComponent({
         return renderChildren()
       }
 
-      const errorComponent = props.errorComponent ?? ErrorComponent
+      const errorComponent = props.errorComponent
       const errorProps = {
         error: rendered[0],
         reset,
@@ -99,25 +99,29 @@ export const VueErrorBoundary = Vue.defineComponent({
   },
 })
 
-export function CatchBoundary(
-  props: CatchBoundaryProps,
-  ctx?: { slots?: { default?: () => Vue.VNodeChild } },
-) {
-  return Vue.h(
-    VueErrorBoundary,
-    {
-      resetKey: props.getResetKey(),
-      onError: props.onCatch,
-      children: props.children,
-      errorComponent: props.errorComponent,
-    },
-    ctx?.slots,
-  )
-}
-CatchBoundary.inheritAttrs = false
-CatchBoundary.props = ['getResetKey', 'children', 'errorComponent', 'onCatch']
+export const CatchBoundary = /* @__PURE__ */ Object.assign(
+  function CatchBoundary(
+    props: CatchBoundaryProps,
+    ctx?: { slots?: { default?: () => Vue.VNodeChild } },
+  ) {
+    return Vue.h(
+      VueErrorBoundary,
+      {
+        resetKey: props.getResetKey(),
+        onError: props.onCatch,
+        children: props.children,
+        errorComponent: props.errorComponent ?? ErrorComponent,
+      },
+      ctx?.slots,
+    )
+  },
+  {
+    inheritAttrs: false,
+    props: ['getResetKey', 'children', 'errorComponent', 'onCatch'],
+  },
+)
 
-export const ErrorComponent = Vue.defineComponent({
+export const ErrorComponent = /* @__PURE__ */ Vue.defineComponent({
   name: 'ErrorComponent',
   props: {
     error: null as unknown as Vue.PropType<unknown>,

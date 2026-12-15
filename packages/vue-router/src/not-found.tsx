@@ -2,7 +2,7 @@ import * as Vue from 'vue'
 import { isNotFound } from '@tanstack/router-core'
 import { isServer } from '@tanstack/router-core/isServer'
 import { useSelector } from '@tanstack/vue-store'
-import { CatchBoundary } from './CatchBoundary'
+import { VueErrorBoundary } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { routeIdContext } from './matchContext'
 import type { ErrorComponentProps, NotFoundError } from '@tanstack/router-core'
@@ -11,7 +11,7 @@ export const catchNotFoundContext = Symbol() as Vue.InjectionKey<
   string | undefined
 >
 
-export const CatchNotFound = Vue.defineComponent({
+export const CatchNotFound = /* @__PURE__ */ Vue.defineComponent({
   name: 'CatchNotFound',
   inheritAttrs: false,
   props: {
@@ -29,21 +29,23 @@ export const CatchNotFound = Vue.defineComponent({
         : useSelector(router.stores.matches)
     const fallback = ({ error }: ErrorComponentProps) =>
       props.fallback?.(error as NotFoundError) ?? Vue.h(DefaultGlobalNotFound)
+    const onError = (error: unknown) => {
+      if (!isNotFound(error)) {
+        throw error
+      }
+      props.onCatch?.(error)
+    }
 
     return () =>
-      CatchBoundary(
+      Vue.h(
+        VueErrorBoundary,
         {
-          getResetKey: () => matches?.value,
-          onCatch: (error: unknown) => {
-            if (!isNotFound(error)) {
-              throw error
-            }
-            props.onCatch?.(error)
-          },
+          resetKey: matches?.value,
+          onError,
           errorComponent: fallback,
           children: props.children,
         },
-        { slots },
+        slots,
       )
   },
 })
