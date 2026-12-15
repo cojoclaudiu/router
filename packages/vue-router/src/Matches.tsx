@@ -90,12 +90,33 @@ const MatchesInner = Vue.defineComponent({
   name: 'MatchesInner',
   setup() {
     const router = useRouter()
+    const onCatch =
+      process.env.NODE_ENV !== 'production'
+        ? (error: unknown) => {
+            console.warn(
+              `Warning: The following error wasn't caught by any route! At the very least, consider setting an 'errorComponent' in your RootRoute!`,
+            )
+            console.warn('Warning:', error)
+          }
+        : undefined
+
+    if (isServer ?? router.isServer) {
+      // Vue cannot re-render a server boundary. Keep the rendered shells
+      // and let the global fallback take over on the client.
+      if (!router.options.disableGlobalCatchBoundary) {
+        Vue.onErrorCaptured((error) => {
+          onCatch?.(error)
+          return false
+        })
+      }
+      const routeId = router.stores.ids.get()[0]
+      return () => (routeId ? Vue.h(Match, { routeId }) : Vue.h('div'))
+    }
 
     const matches = useSelector(router.stores.matches)
     const routeId = Vue.computed(() => matches.value[0]?.routeId)
 
     return () => {
-      // Generate a placeholder element if routeId.value is not present
       const childElement = routeId.value
         ? Vue.h(Match, { routeId: routeId.value })
         : Vue.h('div')
@@ -105,18 +126,10 @@ const MatchesInner = Vue.defineComponent({
         return childElement
       }
 
-      return Vue.h(CatchBoundary, {
+      return CatchBoundary({
         getResetKey: () => matches.value,
         errorComponent: errorComponentFn,
-        onCatch:
-          process.env.NODE_ENV !== 'production'
-            ? (error: unknown) => {
-                console.warn(
-                  `Warning: The following error wasn't caught by any route! At the very least, consider setting an 'errorComponent' in your RootRoute!`,
-                )
-                console.warn('Warning:', error)
-              }
-            : undefined,
+        onCatch,
         children: childElement,
       })
     }
