@@ -10,6 +10,8 @@ export const routeIdContext = Symbol(
   'TanStackRouterRouteId',
 ) as InjectionKey<string>
 
+export const rootScrollScript = Symbol() as InjectionKey<string>
+
 // The location the links of the nearest match, or of the router outside every
 // match, build from. Provided on the client only.
 export const linkLocationContext = Symbol(

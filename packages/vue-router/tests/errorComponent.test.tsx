@@ -379,23 +379,28 @@ test('two sibling throws before the fallback renders stay in the same boundary',
   expect(await screen.findByText('Error: error thrown')).toBeInTheDocument()
 })
 
-test.each(['beforeUnmount', 'unmounted'] as const)(
+test.each(['beforeUnmount', 'unmounted', 'functional'] as const)(
   'keeps outgoing child errors in the inner boundary during %s',
   async (hook) => {
     const onTeardown = hook === 'beforeUnmount' ? onBeforeUnmount : onUnmounted
     const fail = ref(false)
     const onCatch = vi.fn()
-    const Child = defineComponent(() => {
-      onTeardown(() => {
-        throw new Error('teardown')
-      })
-      return () => {
-        if (fail.value) {
-          throw new Error('render')
-        }
-        return <p>Ready</p>
+    function teardown(): never {
+      throw new Error('teardown')
+    }
+    const Child =
+      hook === 'functional'
+        ? () => h('p', { onVnodeBeforeUnmount: teardown }, 'Ready')
+        : defineComponent(() => {
+            onTeardown(teardown)
+            return () => <p>Ready</p>
+          })
+    const Sibling = () => {
+      if (fail.value) {
+        throw new Error('render')
       }
-    })
+      return <span />
+    }
     const App = defineComponent(() => () => (
       <CatchBoundary getResetKey={() => 0} errorComponent={() => <p>Outer</p>}>
         <CatchBoundary
@@ -403,7 +408,10 @@ test.each(['beforeUnmount', 'unmounted'] as const)(
           onCatch={onCatch}
           errorComponent={() => <p>Inner</p>}
         >
-          <Child />
+          <div>
+            <Child />
+            <Sibling />
+          </div>
         </CatchBoundary>
       </CatchBoundary>
     ))

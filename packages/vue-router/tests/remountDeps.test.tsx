@@ -2,12 +2,14 @@ import * as Vue from 'vue'
 import { cleanup, render, screen } from '@testing-library/vue'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
+  CatchNotFound,
   Outlet,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
+  notFound,
 } from '../src'
 
 afterEach(() => {
@@ -58,6 +60,56 @@ async function navigateToSecondItem(
     params: { itemId: 'two' },
   })
 }
+
+test.each([true, false])(
+  'ignores a teardown 404 on remount (destination missing: %s)',
+  async (missing) => {
+    const onCatch = vi.fn()
+    const root = createRootRoute({
+      component: () => (
+        <CatchNotFound
+          onCatch={onCatch}
+          fallback={(error) => <p>{String(error.data)}</p>}
+        >
+          <Outlet />
+        </CatchNotFound>
+      ),
+    })
+    const View = Vue.defineComponent({
+      setup() {
+        const id = item.useParams().value.id
+        if (id === 'one') {
+          Vue.onBeforeUnmount(() => {
+            throw notFound({ data: 'Departing' })
+          })
+        }
+        return () => {
+          if (id === 'two' && missing) {
+            throw notFound({ data: 'Missing' })
+          }
+          return <p>{id}</p>
+        }
+      },
+    })
+    const item = createRoute({
+      getParentRoute: () => root,
+      path: 'items/$id',
+      remountDeps: ({ params }) => params.id,
+      component: View,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([item]),
+      history: createMemoryHistory({ initialEntries: ['/items/one'] }),
+    })
+    render(<RouterProvider router={router} />)
+    await screen.findByText('one')
+    await router.navigate({ to: '/items/$id', params: { id: 'two' } })
+    expect(
+      await screen.findByText(missing ? 'Missing' : 'two'),
+    ).toBeInTheDocument()
+    expect(onCatch).toHaveBeenCalledTimes(missing ? 1 : 0)
+  },
+)
 
 test('keeps an active route component mounted when params change by default', async () => {
   const { mounted, router, unmounted } = setup()

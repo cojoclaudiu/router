@@ -19,6 +19,16 @@ function BoundarySlot(_: unknown, { slots }: { slots: Vue.Slots }) {
   return children.length === 1 ? children[0] : children
 }
 
+// Vue invokes capture hooks synchronously from the source up. Mark only
+// fallback errors, including those from functional children with no proxy.
+const BoundaryFallback = Vue.defineComponent({
+  props: ['child', 'forward'],
+  setup(props) {
+    Vue.onErrorCaptured(() => props.forward())
+    return () => props.child
+  },
+})
+
 export const VueErrorBoundary = Vue.defineComponent({
   name: 'VueErrorBoundary',
   props: ['onError', 'resetKey', 'children', 'errorComponent'],
@@ -34,24 +44,15 @@ export const VueErrorBoundary = Vue.defineComponent({
       typeof document === 'undefined')
         ? undefined
         : Vue.shallowRef<[unknown] | 0>(0)
-    let rendered: [unknown] | 0 = 0
-    Vue.onErrorCaptured((err: unknown, instance) => {
+    let forwarding = false
+    Vue.onErrorCaptured((err: unknown) => {
       if (isPromise(err)) {
+        forwarding = false
         return false
       }
-      // Outgoing children can still throw while Vue patches the fallback.
-      // Only the fallback subtree received this boundary's reset callback.
-      if (rendered) {
-        if (!instance) {
-          return true
-        }
-        let source: Vue.ComponentInternalInstance | null = instance.$
-        while (source) {
-          if (source.vnode.props?.reset === reset) {
-            return true
-          }
-          source = source.parent
-        }
+      if (forwarding) {
+        forwarding = false
+        return true
       }
       try {
         props.onError?.(err)
@@ -62,7 +63,7 @@ export const VueErrorBoundary = Vue.defineComponent({
         }
         throw cause
       }
-      if (captured && !rendered) {
+      if (captured && !captured.value) {
         captured.value = [err]
       }
       return false
@@ -77,24 +78,30 @@ export const VueErrorBoundary = Vue.defineComponent({
     Vue.watch(() => props.resetKey, reset)
 
     return () => {
-      rendered = captured.value
-      if (!rendered) {
+      if (!captured.value) {
         return renderChildren()
       }
 
       const errorComponent = props.errorComponent
       const errorProps = {
-        error: rendered[0],
+        error: captured.value[0],
         reset,
       }
 
-      return process.env.NODE_ENV !== 'production'
-        ? renderInNonRouteComponentContext(
-            errorComponent,
-            errorProps,
-            'errorComponent',
-          )
-        : Vue.h(errorComponent, errorProps)
+      const child =
+        process.env.NODE_ENV !== 'production'
+          ? renderInNonRouteComponentContext(
+              errorComponent,
+              errorProps,
+              'errorComponent',
+            )
+          : Vue.h(errorComponent, errorProps)
+      return Vue.h(BoundaryFallback, {
+        child,
+        forward() {
+          forwarding = true
+        },
+      })
     }
   },
 })

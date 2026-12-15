@@ -22,10 +22,9 @@ export function renderRouteNotFound(
   router: AnyRouter,
   route: AnyRoute,
   data: unknown,
+  Component = route.options.notFoundComponent ??
+    router.options.defaultNotFoundComponent,
 ): Vue.VNode {
-  const Component =
-    routeNotFoundComponent(router, route) ??
-    router.options.defaultNotFoundComponent
   if (!Component) {
     if (process.env.NODE_ENV !== 'production') {
       console.warn(

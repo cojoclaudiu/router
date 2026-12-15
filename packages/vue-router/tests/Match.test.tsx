@@ -3,6 +3,8 @@ import { renderToString } from 'vue/server-renderer'
 import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/vue'
 import {
+  Body,
+  Html,
   Outlet,
   RouterProvider,
   createMemoryHistory,
@@ -12,6 +14,86 @@ import {
 } from '../src'
 
 afterEach(cleanup)
+
+test('a root error document without a shell keeps restoration inside the body', async () => {
+  const root = createRootRoute({
+    errorComponent: () => (
+      <Html>
+        <Body>
+          <p>Root fallback</p>
+        </Body>
+      </Html>
+    ),
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    errorComponent: false,
+    loader: () => {
+      throw new Error('child failed')
+    },
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([child]),
+    history: createMemoryHistory(),
+    scrollRestoration: true,
+    ssr: { nonce: 'test-nonce' },
+    isServer: true,
+  })
+  await router.load()
+  let html: string
+  vi.stubGlobal('window', undefined)
+  try {
+    html = await renderToString(
+      Vue.createSSRApp(() => <RouterProvider router={router} />),
+    )
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  expect(html.startsWith('<html>')).toBe(true)
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  expect(doc.querySelector('#__app p')?.textContent).toBe('Root fallback')
+  const scripts = doc.querySelectorAll('body > script')
+  expect(scripts).toHaveLength(1)
+  expect(scripts[0]?.getAttribute('nonce')).toBe('test-nonce')
+  expect(scripts[0]?.textContent).toContain('document.currentScript.remove()')
+})
+
+test.each([true, false])(
+  'reports the descendant error on the server (route callback: %s)',
+  async (local) => {
+    const onCatch = vi.fn()
+    const defaultOnCatch = vi.fn()
+    const failure = new Error('child failed')
+    const root = createRootRoute({
+      errorComponent: () => <main>Root fallback</main>,
+      onCatch: local ? onCatch : undefined,
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      errorComponent: false,
+      loader: () => {
+        throw failure
+      },
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([child]),
+      history: createMemoryHistory(),
+      defaultOnCatch,
+      isServer: true,
+    })
+    await router.load()
+    const html = await renderToString(
+      Vue.createSSRApp(() => <RouterProvider router={router} />),
+    )
+    expect(html).toBe('<main>Root fallback</main>')
+    expect(local ? onCatch : defaultOnCatch).toHaveBeenCalledExactlyOnceWith(
+      failure,
+    )
+    expect(local ? defaultOnCatch : onCatch).not.toHaveBeenCalled()
+  },
+)
 
 function createTestRouter(
   scrollRestoration: boolean | (() => boolean),

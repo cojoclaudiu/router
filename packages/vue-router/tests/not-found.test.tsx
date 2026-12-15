@@ -6,6 +6,7 @@ import { createControlledPromise } from '@tanstack/router-core'
 import {
   CatchNotFound,
   Link,
+  NotFoundRoute,
   Outlet,
   RouterProvider,
   createBrowserHistory,
@@ -509,6 +510,28 @@ test('CatchNotFound retries its outlet when the pending child settles', async ()
     loader.resolve()
   }
   expect(await screen.findByText('Ready')).toBeInTheDocument()
+})
+
+test('a render-time notFound can still reach the legacy root boundary', async () => {
+  const root = createRootRoute()
+  const index = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => {
+      throw notFound()
+    },
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([index]),
+    history,
+    notFoundRoute: new NotFoundRoute({
+      getParentRoute: () => root,
+      component: () => <p>Legacy</p>,
+    }),
+    defaultNotFoundComponent: () => <p>Loader fallback</p>,
+  })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('Legacy')).toBeInTheDocument()
 })
 
 test('an unhandled render-time notFound reaches error handling, not the loader fallback', async () => {

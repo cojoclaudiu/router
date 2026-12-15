@@ -3,6 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { hydrate as hydrateRouter } from '@tanstack/router-core/ssr/client'
 import {
+  NotFoundRoute,
   Outlet,
   RouterProvider,
   createMemoryHistory,
@@ -34,6 +35,58 @@ afterEach(async () => {
 })
 
 describe('hydrating a server-capped boundary lane', () => {
+  test.each([
+    ['recorded', 'Default: missing'],
+    ['built-in', 'Not Found'],
+    ['unmatched', 'Legacy'],
+  ] as const)(
+    'keeps the %s 404 with a legacy notFoundRoute',
+    async (kind, expected) => {
+      const makeRouter = (isServer: boolean) => {
+        const root = createRootRoute({
+          beforeLoad: () => {
+            if (kind !== 'unmatched') {
+              throw notFound({ data: 'missing' })
+            }
+          },
+        })
+        const index = createRoute({ getParentRoute: () => root, path: '/' })
+        return createRouter({
+          routeTree: root.addChildren([index]),
+          history: createMemoryHistory({
+            initialEntries: [kind === 'unmatched' ? '/missing' : '/'],
+          }),
+          notFoundRoute: new NotFoundRoute({
+            getParentRoute: () => root,
+            component: () => <p>Legacy</p>,
+          }),
+          defaultNotFoundComponent:
+            kind === 'built-in'
+              ? undefined
+              : ({ data }) => <p>Default: {String(data)}</p>,
+          isServer,
+        })
+      }
+      const server = makeRouter(true)
+      testCleanups.push(() => server.serverSsr?.cleanup())
+      window.$_TSR = await dehydrateToBootstrap(server)
+      const container = document.createElement('div')
+      container.innerHTML = await renderToString(
+        Vue.createSSRApp(() => <RouterProvider router={server} />),
+      )
+      const original = container.querySelector('p')
+      expect(original).toHaveTextContent(expected)
+      const client = makeRouter(false)
+      await hydrateRouter(client)
+      const app = Vue.createSSRApp(() => <RouterProvider router={client} />)
+      app.mount(container)
+      testCleanups.push(() => app.unmount())
+      await Vue.nextTick()
+      expect(container.querySelector('p')).toBe(original)
+      expect(container).toHaveTextContent(expected)
+    },
+  )
+
   test.each([
     ['ancestor', true, 'Ancestor: Error: failed'],
     ['root', true, 'Root'],

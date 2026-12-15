@@ -11,7 +11,11 @@ import { VueErrorBoundary } from './CatchBoundary'
 import { ClientOnly } from './ClientOnly'
 import { useRouter } from './useRouter'
 import { catchNotFoundContext } from './not-found'
-import { provideLinkLocation, routeIdContext } from './matchContext'
+import {
+  provideLinkLocation,
+  rootScrollScript,
+  routeIdContext,
+} from './matchContext'
 import {
   renderRouteNotFound,
   routeNotFoundComponent,
@@ -79,7 +83,12 @@ function wrapNotFound(
       }
     },
     errorComponent: ({ error }: ErrorComponentProps) =>
-      renderRouteNotFound(router, route, error),
+      renderRouteNotFound(
+        router,
+        route,
+        error,
+        routeNotFoundComponent(router, route),
+      ),
   })
 }
 
@@ -96,14 +105,43 @@ export const Match = Vue.defineComponent({
     const store = router.stores.getMatchStore(routeId)
     const activeMatch =
       (isServer ?? router.isServer) ? undefined : useSelector(store)
+    const initial = (isServer ?? router.isServer) ? store.get() : undefined
+    const serverRoute =
+      (isServer ?? router.isServer) && initial
+        ? router.routesById[routeId]!
+        : undefined
+    // A root fallback replaces the usual Outlet. Without a shell, a sibling
+    // script would wrap <html> in a Fragment, so let Body emit it instead.
+    let script =
+      (isServer ?? router.isServer) &&
+      initial &&
+      serverRoute &&
+      router.options.scrollRestoration &&
+      (serverRoute.parentRoute?.id === rootRouteId ||
+        (serverRoute.isRoot &&
+          routeErrorComponent(router, serverRoute) &&
+          (initial.status === 'error'
+            ? initial
+            : _getBoundaryError(router, initial)
+          )?.ssr === true))
+        ? getScrollRestorationScriptForRouter(router)
+        : null
+    if (
+      (isServer ?? router.isServer) &&
+      script &&
+      serverRoute?.isRoot &&
+      !(serverRoute.options as RootRouteOptions).shellComponent
+    ) {
+      Vue.provide(rootScrollScript, script)
+      script = null
+    }
     Vue.provide(routeIdContext, routeId)
     if (!(isServer ?? router.isServer)) {
       provideLinkLocation(router, routeId)
     }
 
     return () => {
-      const match =
-        (isServer ?? router.isServer) ? store.get() : activeMatch!.value
+      const match = (isServer ?? router.isServer) ? initial : activeMatch!.value
       if (!match) {
         return null
       }
@@ -157,20 +195,6 @@ export const Match = Vue.defineComponent({
         }
 
         const rootChild = route.parentRoute?.id === rootRouteId
-        // A root-owned error replaces the outlet that normally emits the
-        // script. In a shell, use the shell's slot instead.
-        const script =
-          (isServer ?? router.isServer) &&
-          router.options.scrollRestoration &&
-          (rootChild ||
-            (Shell &&
-              errorComponent &&
-              (match.status === 'error'
-                ? match
-                : _getBoundaryError(router, match)
-              )?.ssr === true))
-            ? getScrollRestorationScriptForRouter(router)
-            : null
         // ScriptOnce removes itself before hydration, leaving no placeholder.
         if (!rootChild && !script) {
           return content
@@ -234,6 +258,9 @@ const MatchInner = Vue.defineComponent({
         if (!errorComponent) {
           throw failure.error
         }
+        if ((isServer ?? router.isServer) && failure !== match) {
+          reportError(router, route, failure.error)
+        }
         const errorProps = {
           error: failure.error,
           reset: () =>
@@ -273,10 +300,22 @@ function renderComponent(
         }),
       )
     : undefined
-  return Vue.h(
-    route.options.component ?? router.options.defaultComponent ?? Outlet,
-    key !== undefined ? { key } : undefined,
-  )
+  const component =
+    route.options.component ?? router.options.defaultComponent ?? Outlet
+  if (key !== undefined && Vue.inject(catchNotFoundContext, undefined)) {
+    // The Match survives a change of remountDeps. Retire the old view in
+    // its own scope before its teardown can affect the enclosing boundary.
+    return Vue.h(KeyedView, {
+      key,
+      component,
+      onVnodeBeforeUnmount: retireOutletChild,
+    })
+  }
+  return Vue.h(component, key !== undefined ? { key } : undefined)
+}
+
+function KeyedView({ component }: { component: Vue.Component }) {
+  return Vue.h(component)
 }
 
 function retireOutletChild(child: VNode) {
