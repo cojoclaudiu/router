@@ -41,7 +41,7 @@ export function CatchNotFound(props: {
         }
       }}
     >
-      <catchNotFoundContext.Provider value={routeId ?? ''}>
+      <catchNotFoundContext.Provider value={routeId}>
         {props.children}
       </catchNotFoundContext.Provider>
     </CatchBoundary>

@@ -19,6 +19,7 @@ import {
   createRoute,
   createRouter,
   isMatch,
+  notFound,
   useMatchRoute,
   useMatches,
 } from '../src'
@@ -318,6 +319,34 @@ test('a reused legacy notFoundRoute error uses the presented parent', async () =
   expect(
     await screen.findByText('Root: Error: legacy loader failed'),
   ).toBeInTheDocument()
+})
+
+test('a render throw from a legacy notFoundRoute keeps the presented parent', async () => {
+  const root = createRootRoute()
+  const parent = createRoute({
+    getParentRoute: () => root,
+    path: 'parent',
+    component: () => (
+      <main>
+        <Outlet />
+      </main>
+    ),
+    notFoundComponent: () => <p>Missing child</p>,
+  })
+  const known = createRoute({ getParentRoute: () => parent, path: 'known' })
+  const router = createRouter({
+    routeTree: root.addChildren([parent.addChildren([known])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/missing'] }),
+    notFoundRoute: createRoute({
+      getParentRoute: () => root,
+      path: '/404',
+      component: () => {
+        throw notFound()
+      },
+    }),
+  })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByRole('main')).toHaveTextContent('Missing child')
 })
 
 test('legacy notFoundRoute drops a stale parent layout after navigation', async () => {

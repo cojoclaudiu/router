@@ -11,7 +11,11 @@ import { isServer } from '@tanstack/router-core/isServer'
 import { CatchBoundary, ErrorComponent } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { matchContext } from './matchContext'
-import { RouteNotFound, renderRouteNotFound } from './renderRouteNotFound'
+import {
+  RouteNotFound,
+  getNotFoundComponent,
+  renderRouteNotFound,
+} from './renderRouteNotFound'
 import { ScrollRestoration } from './scroll-restoration'
 import { ClientOnly } from './ClientOnly'
 import {
@@ -118,23 +122,36 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
   } else {
     content = <MatchInner match={match} />
     if (!(isServer ?? router.isServer)) {
-      content = (
-        <CatchBoundary
-          getResetKey={() => match}
-          errorComponent={routeErrorComponent || undefined}
-          _notFound={(error) => <RouteNotFound match={match} error={error} />}
-          onCatch={(error, info) => {
-            if (!isNotFound(error)) {
-              if (process.env.NODE_ENV !== 'production') {
-                console.warn(`Warning: Error in route match: ${match.id}`)
+      // A legacy notFoundRoute can be appended below a nested layout.
+      const parent =
+        route === router.options.notFoundRoute
+          ? router.routesById[router.stores.ids.get()[match.index - 1]!]
+          : route.parentRoute
+      if (
+        routeErrorComponent ||
+        getNotFoundComponent(router, route) ||
+        (parent && getNotFoundComponent(router, parent))
+      ) {
+        content = (
+          <CatchBoundary
+            getResetKey={() => match}
+            errorComponent={routeErrorComponent || undefined}
+            _notFound={(error) => (
+              <RouteNotFound match={match} parent={parent} error={error} />
+            )}
+            onCatch={(error, info) => {
+              if (!isNotFound(error)) {
+                if (process.env.NODE_ENV !== 'production') {
+                  console.warn(`Warning: Error in route match: ${match.id}`)
+                }
+                routeOnCatch?.(error, info)
               }
-              routeOnCatch?.(error, info)
-            }
-          }}
-        >
-          {content}
-        </CatchBoundary>
-      )
+            }}
+          >
+            {content}
+          </CatchBoundary>
+        )
+      }
     }
   }
   if (resolvedNoSsr) {

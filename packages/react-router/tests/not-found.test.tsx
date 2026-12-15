@@ -492,6 +492,53 @@ test.each([true, false])(
   },
 )
 
+test.each(['unhandled', 'default', 'legacy'] as const)(
+  'a render-time notFound without a route notFoundComponent reaches the %s boundary',
+  async (mode) => {
+    const root = createRootRoute({
+      component: () => (
+        <main>
+          <Outlet />
+        </main>
+      ),
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: () => {
+        throw notFound()
+      },
+    })
+    const router = createRouter({
+      history,
+      routeTree: root.addChildren([child]),
+      defaultNotFoundComponent:
+        mode === 'unhandled' ? undefined : () => <p>Loader fallback</p>,
+      defaultErrorComponent:
+        mode === 'default' ? () => <p>Ordinary error</p> : undefined,
+      notFoundRoute:
+        mode === 'legacy'
+          ? createRoute({
+              getParentRoute: () => root,
+              path: '/404',
+              component: () => <p>Legacy fallback</p>,
+            })
+          : undefined,
+    })
+    render(<RouterProvider router={router} />)
+    if (mode === 'legacy') {
+      expect(await screen.findByRole('main')).toHaveTextContent(
+        'Legacy fallback',
+      )
+    } else {
+      expect(
+        await screen.findByText('Something went wrong!'),
+      ).toBeInTheDocument()
+    }
+    expect(router.state.matches.some(isNotFoundMatch)).toBe(false)
+  },
+)
+
 test('component-thrown bare notFound renders current route notFoundComponent', async () => {
   const rootRoute = createRootRoute({
     component: () => <Outlet />,
@@ -537,13 +584,11 @@ test.each([
   ['/parent', '/parent', false],
   ['/parent/layout', '/parent', true],
   [rootRouteId, rootRouteId, false],
-  [undefined, '/parent/layout/child', true],
 ] as const)(
   'render-time notFound targeting %s uses the correct layout and leaves matches alone',
   async (routeId, owner, keepParent) => {
     const onCatch = vi.fn()
     const missing = Object.freeze(notFound({ routeId, data: 'missing' }))
-    const useDefault = owner === '/parent/layout/child'
     function Missing(props: NotFoundRouteProps) {
       const match = useMatch({ strict: false })
       return (
@@ -558,7 +603,7 @@ test.each([
           <Outlet />
         </main>
       ),
-      notFoundComponent: useDefault ? undefined : Missing,
+      notFoundComponent: Missing,
     })
     const parent = createRoute({
       getParentRoute: () => root,
@@ -568,7 +613,7 @@ test.each([
           <Outlet />
         </section>
       ),
-      notFoundComponent: useDefault ? undefined : Missing,
+      notFoundComponent: Missing,
     })
     const layout = createRoute({
       getParentRoute: () => parent,
@@ -604,7 +649,7 @@ test.each([
     const fallback = await screen.findByText(`${owner}: ${owner}: missing`)
     expect(fallback.closest('main')).not.toBeNull()
     expect(fallback.closest('section')).toBe(keepParent ? section : null)
-    expect(fallback.closest('article')).toBe(useDefault ? article : null)
+    expect(fallback.closest('article')).toBeNull()
     expect(router.state.matches.some(isNotFoundMatch)).toBe(false)
     expect(onCatch).not.toHaveBeenCalled()
     await act(() => router.navigate({ to: '/parent/layout' }))

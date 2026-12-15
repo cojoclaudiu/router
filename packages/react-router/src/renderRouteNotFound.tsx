@@ -10,49 +10,52 @@ import type {
   NotFoundError,
 } from '@tanstack/router-core'
 
+export function getNotFoundComponent(router: AnyRouter, route: AnyRoute) {
+  return (
+    route.options.notFoundComponent ??
+    (route.isRoot ? router.options.notFoundRoute?.options.component : undefined)
+  )
+}
+
 export function RouteNotFound({
   match,
+  parent,
   error,
 }: {
   match: AnyRouteMatch
+  parent: AnyRoute | undefined
   error: NotFoundError
 }) {
   const router = useRouter()
   const explicit = React.useContext(catchNotFoundContext)
-  const ids = router.stores.ids.get()
-  const target = error.routeId
-    ? (router.stores.byRoute.get(error.routeId)?.get()?.index ?? 0)
-    : match.index
-  let index = target
-  while (
-    index >= 0 &&
-    !router.routesById[ids[index]!].options.notFoundComponent
+  const route = router.routesById[match.routeId]
+  if (
+    (!error.routeId || error.routeId === match.routeId) &&
+    getNotFoundComponent(router, route)
   ) {
-    index--
+    return renderRouteNotFound(router, route, error)
   }
-  // A user boundary around the outlet sits inside that route's own boundary.
-  if (explicit !== undefined && (index < 0 || ids[index] === explicit)) {
+
+  // A child can render its parent's fallback in the outlet. Directly
+  // targeting a non-root parent instead replaces that parent.
+  if (
+    !parent ||
+    explicit === parent.id ||
+    !getNotFoundComponent(router, parent) ||
+    (!parent.isRoot &&
+      error.routeId &&
+      (router.stores.byRoute.get(error.routeId)?.get()?.index ?? 0) <
+        match.index)
+  ) {
     throw error
   }
-  if (index < 0) {
-    index = router.options.notFoundRoute ? 0 : target
-  }
-  const owner = router.routesById[ids[index]!]
-  // Catch at the child in the owner's outlet to keep the layout mounted.
-  // A directly targeted non-root route replaces its own component instead.
-  if (index === match.index - 1 && (!index || index !== target)) {
-    return (
-      <matchContext.Provider value={owner.id}>
-        <React.Suspense fallback={null}>
-          {renderRouteNotFound(router, owner, error)}
-        </React.Suspense>
-      </matchContext.Provider>
-    )
-  }
-  if (index !== match.index) {
-    throw error
-  }
-  return renderRouteNotFound(router, owner, error)
+  return (
+    <matchContext.Provider value={parent.id}>
+      <React.Suspense fallback={null}>
+        {renderRouteNotFound(router, parent, error)}
+      </React.Suspense>
+    </matchContext.Provider>
+  )
 }
 
 /**
@@ -69,10 +72,7 @@ export function renderRouteNotFound(
   data: unknown,
 ) {
   const Component =
-    route.options.notFoundComponent ??
-    (route.isRoot
-      ? router.options.notFoundRoute?.options.component
-      : undefined) ??
+    getNotFoundComponent(router, route) ??
     router.options.defaultNotFoundComponent
   if (process.env.NODE_ENV !== 'production' && !Component) {
     console.warn(
