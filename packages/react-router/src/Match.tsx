@@ -90,8 +90,8 @@ export const Match = React.memo(function MatchImpl({
       // Suspense boundary must be identical on the server and during hydration.
       (resolvedNoSsr || (errorComponent && 'preload' in errorComponent)))
 
-  // React cannot catch during SSR. Hydrate the same fallback without throwing
-  // through markup that React would otherwise have to discard.
+  // React cannot catch during SSR. Hydrate even the built-in fallback in
+  // place unless the app opts out of global error handling.
   const failure =
     match.status === 'error'
       ? match

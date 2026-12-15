@@ -24,7 +24,7 @@ import {
   createRequestHandler,
   renderRouterToString,
 } from '../src/ssr/server'
-import type { ErrorComponentProps, RouterHistory } from '../src'
+import type { AnyRouter, ErrorComponentProps, RouterHistory } from '../src'
 
 function MyErrorComponent(props: ErrorComponentProps) {
   return <div>Error: {getErrorMessage(props.error)}</div>
@@ -489,6 +489,59 @@ test('ancestor route errorComponent resets when a background child generation re
       await Promise.allSettled([invalidation])
     }
   }
+})
+
+test('retiring a failed branch keeps the original error until the next route enters', async () => {
+  const root = createRootRoute({ errorComponent: MyErrorComponent })
+  const layout = createRoute({
+    getParentRoute: () => root,
+    id: 'layout',
+    errorComponent: false,
+  })
+  const child = createRoute({
+    getParentRoute: () => layout,
+    path: '/',
+    errorComponent: false,
+    loader: throwFn,
+  })
+  const router: AnyRouter = createRouter({
+    history,
+    routeTree: root.addChildren([layout.addChildren([child])]),
+    defaultErrorComponent: () => <p>Default error</p>,
+    disableGlobalCatchBoundary: true,
+  })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('Error: error thrown')).toBeInTheDocument()
+
+  const started = createControlledPromise<void>()
+  const ready = createControlledPromise<void>()
+  const onEnter = vi.fn()
+  const replacement = createRootRoute({
+    errorComponent: MyErrorComponent,
+    beforeLoad: () => {
+      started.resolve()
+      return ready
+    },
+  })
+  const next = createRoute({
+    getParentRoute: () => replacement,
+    path: 'next',
+    onEnter,
+    component: () => <p>Next page</p>,
+  })
+  router.update({ routeTree: replacement.addChildren([next]) })
+  let navigation!: Promise<void>
+  await act(async () => {
+    navigation = router.navigate({ to: '/next' })
+    await started
+  })
+  expect(screen.getByText('Error: error thrown')).toBeInTheDocument()
+  await act(async () => {
+    ready.resolve()
+    await navigation
+  })
+  expect(onEnter).toHaveBeenCalledOnce()
+  expect(screen.getByText('Next page')).toBeInTheDocument()
 })
 
 test('errorComponent receives primitive errors thrown from beforeLoad', async () => {

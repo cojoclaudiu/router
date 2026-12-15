@@ -592,6 +592,8 @@ When a route fails to load, TanStack Router preloads the error component before 
 
 React renders that component in place during server rendering and hydration. For a failed `beforeLoad` or `loader`, `reset()` retries the failing match. For an error thrown while rendering, `reset()` retries the component.
 
+If no route handles a load error and the server renders the built-in fallback, React hydrates it in place by default. An app's `<CatchBoundary>` around `<Outlet />` doesn't receive a new throw, so its `onCatch` doesn't run. On a client navigation, or during hydration with `disableGlobalCatchBoundary: true`, the unhandled error bubbles to the nearest React error boundary instead.
+
 # Solid
 
 In Solid, `reset()` retries rendering but does not rerun a failed `beforeLoad` or `loader`. Use `router.invalidate()` to retry the route load.

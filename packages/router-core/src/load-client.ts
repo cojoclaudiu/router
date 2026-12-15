@@ -1127,7 +1127,9 @@ export function _getBoundaryError(
   // its declared parent is the root. Follow the same order as chunk loading.
   const ids = router.stores.ids.get()
   for (let i = owner.index + 1; i <= failure.index; i++) {
-    if (errorComponent(router, router.routesById[ids[i]!])) {
+    // A route tree update can retire an ID before the next branch is shown.
+    const route = router.routesById[ids[i]!]
+    if (route && errorComponent(router, route)) {
       return
     }
   }
