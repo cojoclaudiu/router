@@ -21,12 +21,12 @@ import {
   useLocation,
 } from '../src'
 import { hydrate } from '../src/ssr/client'
-import { readServerDocument } from './utils'
 import {
   RouterServer,
   createRequestHandler,
   renderRouterToString,
 } from '../src/ssr/server'
+import { readServerDocument } from './utils'
 
 declare module '@tanstack/history' {
   interface HistoryState {
