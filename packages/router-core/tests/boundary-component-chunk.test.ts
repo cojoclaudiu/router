@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createMemoryHistory } from '@tanstack/history'
 import {
@@ -388,6 +389,113 @@ describe('route boundary component preloads', () => {
       status: 'notFound',
       loaderData: 'ready',
     })
+  })
+
+  test.each(['beforeLoad', 'loader'] as const)(
+    'a child %s 404 waits for its layout but not its pending UI',
+    async (hook) => {
+      const layout = createControlledPromise<void>()
+      const pending = createControlledPromise<void>()
+      const fallback = createControlledPromise<void>()
+      pendingGates.push(layout, pending)
+      const preload = vi.fn(() => layout)
+      const preloadPending = vi.fn(() => pending)
+      const onError = vi.fn()
+      const components = {
+        component: Object.assign(() => null, { preload }),
+        pendingComponent: Object.assign(() => null, {
+          preload: preloadPending,
+        }),
+        notFoundComponent: Object.assign(() => null, {
+          preload: () => {
+            fallback.resolve()
+            return Promise.resolve()
+          },
+        }),
+      }
+      const root = new BaseRootRoute({})
+      const parent = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'parent',
+        pendingMs: Infinity,
+        onError,
+        ...(hook === 'beforeLoad' && components),
+      })
+      if (hook === 'loader') {
+        parent.lazy(async () => ({ options: { id: parent.id, ...components } }))
+      }
+      const child = new BaseRoute({
+        getParentRoute: () => parent,
+        path: 'child',
+        [hook]: () => {
+          throw notFound()
+        },
+      })
+      const router = createTestRouter({
+        routeTree: root.addChildren([parent.addChildren([child])]),
+        history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+      })
+
+      const loading = router.load()
+      pendingLoads.push(loading)
+      await fallback
+      await setImmediate()
+      expect(preloadPending).toHaveBeenCalledOnce()
+      expect(router.state.status).toBe('pending')
+      layout.resolve()
+      await setImmediate()
+      expect(router.state.status).toBe('idle')
+      await loading
+      expect(pending.status).toBe('pending')
+      expect(preload).toHaveBeenCalledOnce()
+      expect(router.state.matches[1]).toMatchObject({
+        status: 'success',
+        _notFound: true,
+      })
+      const committed = router.state.matches
+      if (hook === 'loader') {
+        pending.resolve()
+      } else {
+        pending.reject(new Error('unused pending component'))
+      }
+      await setImmediate()
+      expect(router.state.matches).toBe(committed)
+      expect(onError).not.toHaveBeenCalled()
+    },
+  )
+
+  test('a root-mode miss can select the layout before lazy options resolve', async () => {
+    const pending = createControlledPromise<void>()
+    const options = createControlledPromise<void>()
+    pendingGates.push(options, pending)
+    const preload = vi.fn(() => Promise.resolve())
+    const root = new BaseRootRoute({ pendingMs: Infinity }).lazy(async () => {
+      await options
+      return {
+        options: {
+          id: '__root__',
+          component: Object.assign(() => null, { preload }),
+          pendingComponent: Object.assign(() => null, {
+            preload: () => pending,
+          }),
+          notFoundComponent: () => null,
+        },
+      }
+    })
+    const router = createTestRouter({
+      routeTree: root,
+      history: createMemoryHistory({ initialEntries: ['/missing'] }),
+      notFoundMode: 'root',
+    })
+    const loading = router.load()
+    pendingLoads.push(loading)
+    await setImmediate()
+    options.resolve()
+    await setImmediate()
+    expect(router.state.status).toBe('idle')
+    expect(router.state.matches[0]?._notFound).toBe(true)
+    expect(preload).toHaveBeenCalledOnce()
+    expect(pending.status).toBe('pending')
   })
 
   test('a required ancestor lazy chunk failure wins over a deeper loader notFound', async () => {

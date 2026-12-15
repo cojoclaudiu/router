@@ -50,8 +50,13 @@ function preloadComponent(
 function loadComponents(
   route: AnyRoute,
   onPendingReady?: () => void,
+  task?: LoaderTask,
 ): Promise<void> | undefined {
   const component = preloadComponent(route, 'component')
+  if (task && route.options.pendingComponent) {
+    // A retained layout needs its own import, not the pending UI.
+    task.layout = component ?? null
+  }
   let pending = preloadComponent(route, 'pendingComponent')
   if (onPendingReady) {
     if (pending) {
@@ -71,13 +76,14 @@ export function loadRouteChunk(
   // `false` waits only for lazy route options, before a boundary is selected.
   componentType?: 'component' | 'errorComponent' | 'notFoundComponent' | false,
   onPendingReady?: () => void,
+  task?: LoaderTask,
 ): Promise<void> | undefined {
   const afterLazy = () =>
     componentType === false
       ? undefined
       : componentType
         ? preloadComponent(route, componentType)
-        : loadComponents(route, onPendingReady)
+        : loadComponents(route, onPendingReady, task)
   const current = route._lazy
   if (current) {
     return current === true ? afterLazy() : current.then(afterLazy)
@@ -274,15 +280,20 @@ type CoordinatorRouter = AnyRouter & {
 type LoaderTask = [
   index: number,
   outcome: Promise<LoaderOutcome>,
-  chunkFailure: Promise<IndexedOutcome | undefined | void>,
+  chunkFailure?: Promise<IndexedOutcome | undefined | void>,
   candidate?: WorkMatch,
-]
+  foreground?: LoaderTask,
+] & {
+  lazy?: Promise<void>
+  layout?: Promise<void> | null
+}
 
 type BackgroundLoaderTask = [
   index: number,
   outcome: Promise<LoaderOutcome>,
   chunkFailure: Promise<IndexedOutcome | undefined | void>,
   candidate: WorkMatch,
+  foreground: LoaderTask,
 ]
 
 type ExecuteLaneOptions = [
@@ -918,13 +929,20 @@ function createLoaderTask(
         )
 
   // Keep thrown preloads and rejected chunks in the same task promise.
+  const task: LoaderTask = [index, outcome]
   const chunkFailure = (async (): Promise<IndexedOutcome | void> => {
     try {
-      const chunk = loadRouteChunk(route, undefined, onLazyReady)
+      const chunk = loadRouteChunk(route, undefined, onLazyReady, task)
       if (chunk) {
+        if (route._lazy && route._lazy !== true) {
+          task.lazy = route._lazy
+        }
         await waitFor(chunk, options[0 /* controller */].signal)
       }
     } catch (cause) {
+      task.lazy = undefined
+      // The pending preload can throw synchronously before Promise.all.
+      task.layout?.catch(() => {})
       if (
         !lane[1 /* matches */].some(
           (candidate, candidateIndex) =>
@@ -952,7 +970,8 @@ function createLoaderTask(
       onReady?.()
     }
   })()
-  tasks.push([index, outcome, chunkFailure])
+  task[2 /* chunkFailure */] = chunkFailure
+  tasks.push(task)
   if (!background) {
     return outcome.then((result) => getParentSnapshot(match, result))
   }
@@ -982,6 +1001,7 @@ function createLoaderTask(
     backgroundOutcome,
     chunkFailure,
     candidate,
+    task,
   ])
   return backgroundOutcome.then((result) =>
     getParentSnapshot(candidate, result),
@@ -1045,18 +1065,33 @@ export function applyFailure(match: AnyRouteMatch, failure: IndexedOutcome) {
 async function preloadBoundary(
   route: AnyRoute,
   component: 'component' | 'notFoundComponent',
-  layoutChunk?: LoaderTask[2],
+  task?: LoaderTask,
 ) {
-  // Boundary lookup can recover a lazy route after the first import failed.
-  if (!layoutChunk || (await layoutChunk)) {
-    await loadRouteChunk(route, component)
+  if (task) {
+    try {
+      // A root-mode miss can select the layout before its imports start.
+      if (task.lazy) {
+        await task.lazy
+      }
+      if (task.layout !== undefined) {
+        await task.layout
+        return
+      }
+    } catch {
+      // Use the original chunk's retry decision.
+    }
+    if (!(await task[2 /* chunkFailure */])) {
+      return
+    }
   }
+  // Boundary lookup can recover a lazy route after the first import failed.
+  await loadRouteChunk(route, component)
 }
 
 export function loadBoundaryChunk(
   route: AnyRoute,
   match: AnyRouteMatch,
-  layoutChunk?: LoaderTask[2],
+  layoutChunk?: LoaderTask,
 ) {
   return match._notFound
     ? Promise.allSettled([
@@ -1227,12 +1262,12 @@ async function reduceLane(
     }
   }
 
-  let layoutChunk: LoaderTask[2] | undefined
+  let layoutChunk: LoaderTask | undefined
   for (const task of tasks) {
     const index = task[0 /* index */]
     if (index >= boundary) {
       if (index === boundary) {
-        layoutChunk = task[2 /* chunkFailure */]
+        layoutChunk = task[4 /* foreground */] ?? task
       }
       break
     }
