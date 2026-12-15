@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@solidjs/testing-library'
 import {
   CatchNotFound,
   Link,
+  NotFoundRoute,
   Outlet,
   RouterProvider,
   createBrowserHistory,
@@ -371,6 +372,101 @@ test.each([
   }
   await router.navigate({ to: '/parent/sibling' })
   expect(await screen.findByText('Sibling')).toBeInTheDocument()
+})
+
+test.each([false, true])(
+  'CatchNotFound in InnerWrap handles bare render misses before error UI (global disabled: %s)',
+  async (disableGlobalCatchBoundary) => {
+    const root = createRootRoute({
+      shellComponent: (props) => <main>Root shell{props.children}</main>,
+      errorComponent: () => 'Root error',
+    })
+    const home = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: () => <p>Home</p>,
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/bad',
+      component: () => {
+        throw notFound()
+      },
+    })
+    const router = createRouter({
+      history,
+      disableGlobalCatchBoundary,
+      routeTree: root.addChildren([home, child]),
+      InnerWrap: (props) => (
+        <CatchNotFound fallback={() => <p>Outer fallback</p>}>
+          {props.children}
+        </CatchNotFound>
+      ),
+    })
+    render(() => <RouterProvider router={router} />)
+    expect(await screen.findByText('Home')).toBeInTheDocument()
+    await router.navigate({ to: '/bad' })
+    expect(await screen.findByText('Outer fallback')).toBeInTheDocument()
+    expect(screen.getByText('Root shell')).toBeInTheDocument()
+    history.back()
+    expect(await screen.findByText('Home')).toBeInTheDocument()
+  },
+)
+
+test('a loader failure with a notFound cause still reaches its error component', async () => {
+  const root = createRootRoute({
+    errorComponent: ({ error }) => <p>{error.message}</p>,
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    loader: () => {
+      throw new Error('Load failed', { cause: notFound() })
+    },
+  })
+  const router = createRouter({
+    history,
+    routeTree: root.addChildren([child]),
+    InnerWrap: (props) => (
+      <CatchNotFound fallback={() => <p>Render miss</p>}>
+        {props.children}
+      </CatchNotFound>
+    ),
+  })
+  render(() => <RouterProvider router={router} />)
+  expect(await screen.findByText('Load failed')).toBeInTheDocument()
+})
+
+test('a recorded root miss uses the default while render misses and unmatched URLs use the legacy route', async () => {
+  const root = createRootRoute({
+    beforeLoad: ({ location }) => {
+      if (location.pathname === '/') {
+        throw notFound()
+      }
+    },
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/render',
+    component: () => {
+      throw notFound()
+    },
+  })
+  const router = createRouter({
+    history,
+    routeTree: root.addChildren([child]),
+    defaultNotFoundComponent: () => <p>Default fallback</p>,
+    notFoundRoute: new NotFoundRoute({
+      getParentRoute: () => root,
+      component: () => <p>Legacy fallback</p>,
+    }),
+  })
+  render(() => <RouterProvider router={router} />)
+  expect(await screen.findByText('Default fallback')).toBeInTheDocument()
+  await router.navigate({ to: '/render' })
+  expect(await screen.findByText('Legacy fallback')).toBeInTheDocument()
+  await router.navigate({ to: '/unmatched' })
+  expect(await screen.findByText('Legacy fallback')).toBeInTheDocument()
 })
 
 test('a render miss without an explicit catch reaches error handling inside the root shell', async () => {

@@ -1,7 +1,7 @@
 import * as Solid from 'solid-js'
 import { replaceEqualDeep, rootRouteId } from '@tanstack/router-core'
 import { isServer } from '@tanstack/router-core/isServer'
-import { CatchBoundary, ErrorComponent } from './CatchBoundary'
+import { ErrorComponent, RouteBoundary } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { Rendered, Transitioner } from './Transitioner'
 import { nearestMatchContext } from './matchContext'
@@ -94,22 +94,20 @@ function MatchesInner() {
       {router.options.disableGlobalCatchBoundary ? (
         matchComponent()
       ) : (
-        <CatchBoundary
+        <RouteBoundary
           getResetKey={match}
-          errorComponent={ErrorComponent}
-          onCatch={
-            process.env.NODE_ENV !== 'production'
-              ? (error) => {
-                  console.warn(
-                    `Warning: The following error wasn't caught by any route! At the very least, consider setting an 'errorComponent' in your RootRoute!`,
-                  )
-                  console.warn(`Warning: ${error.message || error.toString()}`)
-                }
-              : undefined
-          }
+          fallback={(error) => {
+            if (process.env.NODE_ENV !== 'production') {
+              console.warn(
+                `Warning: The following error wasn't caught by any route! At the very least, consider setting an 'errorComponent' in your RootRoute!`,
+              )
+              console.warn(`Warning: ${error.message || error.toString()}`)
+            }
+            return () => <ErrorComponent error={error} />
+          }}
         >
           {matchComponent()}
-        </CatchBoundary>
+        </RouteBoundary>
       )}
     </nearestMatchContext.Provider>
   )

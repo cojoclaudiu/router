@@ -1,6 +1,6 @@
 import type { AnyRouteMatch, AnyRouter } from '@tanstack/router-core'
 
-export function normalizeError(value: unknown) {
+function normalizeError(value: unknown) {
   return value instanceof Error
     ? value
     : new Error(typeof value === 'string' ? value : 'Unknown error', {
@@ -9,19 +9,22 @@ export function normalizeError(value: unknown) {
 }
 
 // Application boundaries between the failed match and its owner must catch
-// the original error. Key the throw by the request's match, even when Solid
-// renders the router directly without the router's SSR transport.
+// the original error. Only a replay from the failing match can retry its loader.
 const pending = /* @__PURE__ */ new WeakMap<AnyRouteMatch, Error>()
 
-export function throwLoaderError(match: AnyRouteMatch): never {
-  const error = normalizeError(match.error)
+export function loaderError(
+  match: AnyRouteMatch,
+  error = normalizeError(match.error),
+) {
   pending.set(match, error)
-  throw error
+  // Keep the source through synchronous rethrows, including native fallbacks.
+  queueMicrotask(() => pending.delete(match))
+  return error
 }
 
-export function isLoaderError(router: AnyRouter, error: unknown) {
+export function loaderSource(router: AnyRouter, error: Error) {
   const match = router.stores.terminal
-  return !!match && error instanceof Error && pending.get(match) === error
+  return match && pending.get(match) === error ? match : undefined
 }
 
 // Solid serializes the throw before calling fallback. Keep the application
@@ -45,15 +48,6 @@ export class BoundaryError extends Error {
   }
 
   get source() {
-    return isLoaderError(this.#router, this.#original)
-      ? this.#router.stores.terminal
-      : undefined
-  }
-
-  handled() {
-    const source = this.source
-    if (source) {
-      pending.delete(source)
-    }
+    return loaderSource(this.#router, this.#original)
   }
 }

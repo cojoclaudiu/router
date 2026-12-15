@@ -1,6 +1,6 @@
 import { isNotFound } from '@tanstack/router-core'
 import * as Solid from 'solid-js'
-import { CatchBoundary } from './CatchBoundary'
+import { RouteBoundary } from './CatchBoundary'
 import { nearestMatchContext } from './matchContext'
 import { useRouter } from './useRouter'
 import type { NotFoundError } from '@tanstack/router-core'
@@ -15,7 +15,10 @@ export function getNotFound(error: Error) {
       : undefined
 }
 
-export const catchNotFoundContext = Solid.createContext<string>()
+// A catch outside the route tree must render inside the root document.
+export const catchNotFoundContext = Solid.createContext<
+  string | ((missing: NotFoundError) => () => Solid.JSX.Element)
+>()
 
 export function CatchNotFound(props: {
   fallback?: (error: NotFoundError) => Solid.JSX.Element
@@ -24,24 +27,26 @@ export function CatchNotFound(props: {
 }) {
   const router = useRouter()
   const [routeId] = Solid.useContext(nearestMatchContext)
+  const fallback = (missing: NotFoundError) => {
+    props.onCatch?.(missing)
+    return () => props.fallback?.(missing)
+  }
 
   return (
-    <CatchBoundary
+    <RouteBoundary
       getResetKey={() => router.stores.matches.get()[0]?.abortController}
-      onCatch={(error) => {
-        const notFoundError = getNotFound(error)
-
-        if (!notFoundError) {
+      fallback={(error, _reset, failure) => {
+        const missing = !failure && getNotFound(error)
+        if (!missing) {
           throw error
         }
-        props.onCatch?.(notFoundError)
+        return fallback(missing)
       }}
-      errorComponent={({ error }) => props.fallback?.(getNotFound(error)!)}
     >
-      <catchNotFoundContext.Provider value={routeId()}>
+      <catchNotFoundContext.Provider value={routeId() ?? fallback}>
         {props.children}
       </catchNotFoundContext.Provider>
-    </CatchBoundary>
+    </RouteBoundary>
   )
 }
 

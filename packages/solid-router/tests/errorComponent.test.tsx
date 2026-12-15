@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library'
 import { createControlledPromise } from '@tanstack/router-core'
+import { ErrorBoundary, createResource, createSignal } from 'solid-js'
 
 import {
   CatchBoundary,
@@ -9,9 +10,11 @@ import {
   Outlet,
   RouterProvider,
   createLazyRoute,
+  createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
+  useRouterState,
 } from '../src'
 import type { ErrorComponentProps } from '../src'
 
@@ -214,6 +217,137 @@ test('global catch boundary resets when a background child generation recovers',
   ).not.toBeInTheDocument()
 })
 
+test.each(['same cause', 'same error'])(
+  'a render retry does not invalidate a child loader with the %s',
+  async (kind) => {
+    const error = new Error('Shell unavailable', { cause: 'offline' })
+    const loader = vi.fn(() => {
+      throw kind === 'same cause' ? error.cause : error
+    })
+    let unavailable = true
+    const root = createRootRoute({
+      component: () => {
+        if (unavailable) {
+          throw error
+        }
+        return <p>Shell recovered</p>
+      },
+      errorComponent: ({ reset }) => <button onClick={reset}>Retry</button>,
+    })
+    const index = createRoute({ getParentRoute: () => root, path: '/', loader })
+    const router = createRouter({ routeTree: root.addChildren([index]) })
+    render(() => <RouterProvider router={router} />)
+    const retry = await screen.findByText('Retry')
+    unavailable = false
+    fireEvent.click(retry)
+    expect(await screen.findByText('Shell recovered')).toBeInTheDocument()
+    expect(loader).toHaveBeenCalledOnce()
+  },
+)
+
+test.each(['route', 'native', 'public'])(
+  'a loader error handled by a %s boundary can be thrown again by a parent render',
+  async (owner) => {
+    const error = new Error('shared')
+    const fallback = () => <p>Loader fallback</p>
+    const loader = vi.fn(() => {
+      throw error
+    })
+    const [broken, setBroken] = createSignal(false)
+    const root = createRootRoute({
+      component: () => {
+        const content = () => {
+          if (broken()) {
+            throw error
+          }
+          if (owner === 'native') {
+            return (
+              <ErrorBoundary fallback={fallback}>
+                <Outlet />
+              </ErrorBoundary>
+            )
+          }
+          if (owner === 'public') {
+            return (
+              <CatchBoundary getResetKey={() => 0} errorComponent={fallback}>
+                <Outlet />
+              </CatchBoundary>
+            )
+          }
+          return <Outlet />
+        }
+        return <main>{content()}</main>
+      },
+      errorComponent: ({ reset }) => (
+        <button onClick={reset}>Retry render</button>
+      ),
+    })
+    const index = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      loader,
+      errorComponent: owner === 'route' ? fallback : undefined,
+    })
+    const router = createRouter({ routeTree: root.addChildren([index]) })
+    render(() => <RouterProvider router={router} />)
+    await screen.findByText('Loader fallback')
+    setBroken(true)
+    const retry = await screen.findByText('Retry render')
+    setBroken(false)
+    fireEvent.click(retry)
+    await screen.findByText('Loader fallback')
+    expect(loader).toHaveBeenCalledOnce()
+  },
+)
+
+test('retry reaches the failed loader after a layout suspends the transition', async () => {
+  const started = createControlledPromise<void>()
+  const gate = createControlledPromise<void>()
+  const root = createRootRoute({
+    component: () => {
+      const path = useRouterState({ select: (s) => s.matches.at(-1)?.pathname })
+      const [ready] = createResource(path, async (pathname) => {
+        if (pathname === '/bad') {
+          started.resolve()
+          await gate
+        }
+        return pathname
+      })
+      return (
+        <main>
+          {ready()}
+          <Outlet />
+        </main>
+      )
+    },
+    errorComponent: ({ reset }) => <button onClick={reset}>Retry</button>,
+  })
+  const home = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => <p>Home</p>,
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/bad',
+    loader: vi.fn().mockRejectedValueOnce(new Error('failed')),
+    component: () => <p>Recovered</p>,
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routeTree: root.addChildren([home, child]),
+  })
+  render(() => <RouterProvider router={router} />)
+  await screen.findByText('Home')
+  const navigation = router.navigate({ to: '/bad' })
+  await started
+  expect(screen.getByText('Home')).toBeInTheDocument()
+  gate.resolve()
+  await navigation
+  fireEvent.click(await screen.findByText('Retry'))
+  expect(await screen.findByText('Recovered')).toBeInTheDocument()
+})
+
 test('retry at an ancestor follows only the failing loader through repeated failures', async () => {
   let attempts = 0
   const onCatch = vi.fn()
@@ -230,9 +364,15 @@ test('retry at an ancestor follows only the failing loader through repeated fail
     getParentRoute: () => root,
     path: '/',
     loader: () => {
-      if (++attempts < 3) {
-        throw new Error(`Retry ${attempts}`)
+      if (++attempts === 1) {
+        throw 'Retry 1'
       }
+      if (attempts === 2) {
+        throw new Error('Retry 2')
+      }
+    },
+    errorComponent: ({ error }) => {
+      throw error
     },
     component: () => <div>Recovered</div>,
   })

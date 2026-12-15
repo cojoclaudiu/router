@@ -1,6 +1,6 @@
 import { isNotFound, isPromise } from '@tanstack/router-core'
 import { makeSsrSerovalPlugin } from '@tanstack/router-core/ssr/server'
-import { BoundaryError, isLoaderError } from '../ssrBoundaryErrors'
+import { BoundaryError, loaderSource } from '../ssrBoundaryErrors'
 import type { renderToStream } from 'solid-js/web'
 import type { AnyRouter, AnySerializationAdapter } from '@tanstack/router-core'
 
@@ -74,7 +74,7 @@ function createBoundaryPlugin(router?: AnyRouter): RenderPlugin {
     tag: '$TSR/SolidBoundary',
     test: (value) =>
       value instanceof BoundaryError ||
-      (!!router && isLoaderError(router, value)),
+      (!!router && value instanceof Error && !!loaderSource(router, value)),
     parse: {
       stream(caught: Error, ctx) {
         const boundary = caught instanceof BoundaryError ? caught : undefined

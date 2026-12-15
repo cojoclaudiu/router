@@ -3,32 +3,63 @@ import { isServer } from '@tanstack/router-core/isServer'
 import { Dynamic } from 'solid-js/web'
 import { renderInNonRouteComponentContext } from './nonRouteComponentContext'
 import { routerContext } from './routerContext'
-import { BoundaryError } from './ssrBoundaryErrors'
+import { BoundaryError, loaderSource } from './ssrBoundaryErrors'
+import type { AnyRouteMatch } from '@tanstack/router-core'
 import type { ErrorRouteComponent } from './route'
 
+type BoundaryProps = {
+  getResetKey: () => unknown
+  children: Solid.JSX.Element
+}
+
 export function CatchBoundary(
-  props: {
-    getResetKey: () => unknown
-    children: Solid.JSX.Element
+  props: BoundaryProps & {
     errorComponent?: ErrorRouteComponent
     onCatch?: (error: Error) => void
   } & Solid.ParentProps,
 ) {
+  return RouteBoundary({
+    get children() {
+      return props.children
+    },
+    get getResetKey() {
+      return props.getResetKey
+    },
+    fallback(error, reset) {
+      props.onCatch?.(error)
+      return () => (
+        <Dynamic
+          component={props.errorComponent ?? ErrorComponent}
+          error={error}
+          reset={reset}
+        />
+      )
+    },
+  })
+}
+
+export function RouteBoundary(
+  props: BoundaryProps & {
+    fallback: (
+      error: Error,
+      reset: () => void,
+      failure?: AnyRouteMatch,
+    ) => () => Solid.JSX.Element
+  },
+) {
   return (
     <Solid.ErrorBoundary
       fallback={(caught, reset) => {
-        let error = caught
-        if (isServer ?? typeof window === 'undefined') {
-          if (caught instanceof BoundaryError) {
-            error = caught.original
-          }
-          props.onCatch?.(error)
-          // A forwarding boundary rethrows from onCatch before this point.
-          if (caught instanceof BoundaryError) {
-            caught.handled()
-          }
-        } else {
-          props.onCatch?.(error)
+        // Classify and report the throw once. Suspense can rerender just the UI.
+        const error =
+          (isServer ?? typeof window === 'undefined') &&
+          caught instanceof BoundaryError
+            ? caught.original
+            : caught
+        const router = Solid.useContext(routerContext)
+        const failure = router && loaderSource(router, error)
+        const fallback = props.fallback(error, reset, failure)
+        if (!(isServer ?? typeof window === 'undefined')) {
           Solid.createEffect(
             Solid.on(Solid.createMemo(props.getResetKey), () => reset(), {
               defer: true,
@@ -42,29 +73,11 @@ export function CatchBoundary(
         if (process.env.NODE_ENV !== 'production') {
           return (
             <Solid.Suspense>
-              {renderInNonRouteComponentContext(
-                () => (
-                  <Dynamic
-                    component={props.errorComponent ?? ErrorComponent}
-                    error={error}
-                    reset={reset}
-                  />
-                ),
-                'errorComponent',
-              )}
+              {renderInNonRouteComponentContext(fallback, 'errorComponent')}
             </Solid.Suspense>
           )
         }
-
-        return (
-          <Solid.Suspense>
-            <Dynamic
-              component={props.errorComponent ?? ErrorComponent}
-              error={error}
-              reset={reset}
-            />
-          </Solid.Suspense>
-        )
+        return <Solid.Suspense>{fallback()}</Solid.Suspense>
       }}
     >
       {(isServer ?? typeof window === 'undefined')

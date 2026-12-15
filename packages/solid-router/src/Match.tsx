@@ -2,7 +2,7 @@ import * as Solid from 'solid-js'
 import { rootRouteId } from '@tanstack/router-core'
 import { isServer } from '@tanstack/router-core/isServer'
 import { Dynamic } from 'solid-js/web'
-import { CatchBoundary, ErrorComponent } from './CatchBoundary'
+import { ErrorComponent, RouteBoundary } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { catchNotFoundContext, getNotFound } from './not-found'
 import { nearestMatchContext } from './matchContext'
@@ -11,7 +11,7 @@ import {
   getNotFoundComponent,
   renderRouteNotFound,
 } from './renderRouteNotFound'
-import { isLoaderError, throwLoaderError } from './ssrBoundaryErrors'
+import { loaderError } from './ssrBoundaryErrors'
 import { ScrollRestoration } from './scroll-restoration'
 import { ClientOnly } from './ClientOnly'
 import {
@@ -20,7 +20,7 @@ import {
 } from './nonRouteComponentContext'
 import type {
   AnyRoute,
-  ErrorComponentProps,
+  AnyRouteMatch,
   RootRouteOptions,
 } from '@tanstack/router-core'
 import type { RouteComponent } from './route'
@@ -43,11 +43,11 @@ export const Match = (props: { routeId: string }) => {
   const parentMatch = Solid.useContext(nearestMatchContext)
   const nearestMatch = [() => props.routeId, currentMatch] as const
   const route: AnyRoute = routesById[props.routeId]
+  const explicit = Solid.useContext(catchNotFoundContext)
+  const outer = route.isRoot && typeof explicit === 'function' && explicit
   const parentId = !route.isRoot && parentMatch[0]()
   const parent =
-    parentId && Solid.useContext(catchNotFoundContext) !== parentId
-      ? routesById[parentId]
-      : undefined
+    parentId && explicit !== parentId ? routesById[parentId] : undefined
 
   const pending = () => {
     currentMatch()
@@ -106,53 +106,68 @@ export const Match = (props: { routeId: string }) => {
     }
     return getNotFoundComponent(router, route) ||
       (parent && getNotFoundComponent(router, parent)) ||
+      outer ||
       errorComponent(route) ||
       implicitError()
-      ? CatchBoundary
+      ? RouteBoundary
       : SafeFragment
   }
 
-  const fallback = ({ error, reset }: ErrorComponentProps) => {
-    const missing = getNotFound(error)
+  const fallback = (
+    error: Error,
+    reset: () => void,
+    failure?: AnyRouteMatch,
+  ) => {
+    const missing = !failure && getNotFound(error)
     if (missing) {
       const target = missing.routeId
-      if (
-        (!target || target === route.id) &&
-        getNotFoundComponent(router, route)
-      ) {
-        return renderRouteNotFound(router, route, missing)
+      const own = getNotFoundComponent(router, route)
+      if ((!target || target === route.id) && own) {
+        return () => renderRouteNotFound(router, route, missing, own)
       }
       // The immediate child owns the outlet. A direct non-root target must
       // instead replace that route, not its outlet.
+      const outlet = parent && getNotFoundComponent(router, parent)
       if (
-        parent &&
-        getNotFoundComponent(router, parent) &&
+        outlet &&
         (parent.isRoot ||
           !target ||
           (stores.byRoute.get(target)?.get()?.index ?? 0) >=
             currentMatch()!.index)
       ) {
-        return (
+        return () => (
           <nearestMatchContext.Provider value={parentMatch}>
-            {renderRouteNotFound(router, parent, missing)}
+            {renderRouteNotFound(router, parent, missing, outlet)}
           </nearestMatchContext.Provider>
         )
       }
-      if (!route.isRoot || (!errorComponent(route) && !implicitError())) {
+      if (outer) {
+        return outer(missing)
+      }
+      if (!route.isRoot) {
         throw error
       }
     }
-    const failure = stores.terminal
-    const Component = errorComponent(route) || ErrorComponent
-    return (
+    const configured = errorComponent(route)
+    if (!configured && !implicitError()) {
+      throw error
+    }
+    if (
+      configured &&
+      !missing &&
+      (!(isServer ?? router.isServer) || !failure)
+    ) {
+      if (process.env.NODE_ENV !== 'production') {
+        console.warn(`Warning: Error in route match: ${route.id}`)
+      }
+      ;(route.options.onCatch ?? router.options.defaultOnCatch)?.(error)
+    }
+    const Component = configured || ErrorComponent
+    return () => (
       <Component
         error={error}
         reset={
-          failure?.status === 'error' &&
-          (failure.error === error ||
-            (!(failure.error instanceof Error) &&
-              'cause' in error &&
-              Object.is(failure.error, error.cause)))
+          failure
             ? () => router.invalidate({ filter: (m) => m.id === failure.id })
             : reset
         }
@@ -191,9 +206,17 @@ export const Match = (props: { routeId: string }) => {
             return renderRouteNotFound(router, route, match.error)
           case 'error':
             if (isServer ?? router.isServer) {
-              throwLoaderError(match)
+              throw loaderError(match)
             }
-            throw match.error
+            // A suspended transition can deliver the error after this render.
+            return Solid.catchError(
+              () => {
+                throw match.error
+              },
+              (error) => {
+                throw loaderError(match, error)
+              },
+            )
           case 'success': {
             const Component =
               route.options.component ??
@@ -229,28 +252,7 @@ export const Match = (props: { routeId: string }) => {
                 ? failure.abortController
                 : matches
             }}
-            onCatch={(error: Error) => {
-              if (getNotFound(error)) {
-                return
-              }
-              if (!errorComponent(route)) {
-                if (!implicitError()) {
-                  throw error
-                }
-                return
-              }
-              if (
-                (isServer ?? router.isServer) &&
-                isLoaderError(router, error)
-              ) {
-                return
-              }
-              if (process.env.NODE_ENV !== 'production') {
-                console.warn(`Warning: Error in route match: ${route.id}`)
-              }
-              ;(route.options.onCatch ?? router.options.defaultOnCatch)?.(error)
-            }}
-            errorComponent={fallback}
+            fallback={fallback}
           >
             <Solid.Show when={resolvedNoSsr()} fallback={content()}>
               <ClientOnly fallback={renderPending(pending)}>

@@ -15,16 +15,15 @@ export function getNotFoundComponent(router: AnyRouter, route: AnyRoute) {
  * @param router - The router instance containing the route configuration
  * @param route - The route that triggered the not found state
  * @param data - Additional data to pass to the not found component
- * @returns The rendered not found component or a default fallback component
+ * @param NotFound Render-time catches may select the legacy not-found route.
  */
 export function renderRouteNotFound(
   router: AnyRouter,
   route: AnyRoute,
   data: unknown,
+  NotFound = route.options.notFoundComponent ??
+    router.options.defaultNotFoundComponent,
 ) {
-  const NotFound =
-    getNotFoundComponent(router, route) ??
-    router.options.defaultNotFoundComponent
   if (!NotFound) {
     if (process.env.NODE_ENV !== 'production') {
       console.warn(

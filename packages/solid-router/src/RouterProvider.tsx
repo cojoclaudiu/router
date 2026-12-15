@@ -1,7 +1,7 @@
 import * as Solid from 'solid-js'
 import { isServer } from '@tanstack/router-core/isServer'
 import { routerContext } from './routerContext'
-import { normalizeError } from './ssrBoundaryErrors'
+import { loaderError } from './ssrBoundaryErrors'
 import { SafeFragment } from './SafeFragment'
 import { Matches } from './Matches'
 import type {
@@ -46,7 +46,7 @@ export function RouterContextProvider<
       return typeof value === 'symbol' &&
         failure?.status === 'error' &&
         value.description === failure.id
-        ? normalizeError(failure.error)
+        ? loaderError(failure)
         : value
     }
     const restore = () => {

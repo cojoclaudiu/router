@@ -3,6 +3,7 @@ import { renderToStringAsync } from 'solid-js/web'
 import { describe, expect, it, vi } from 'vitest'
 import {
   Await,
+  NotFoundRoute,
   Outlet,
   RouterProvider,
   createMemoryHistory,
@@ -29,6 +30,8 @@ async function render(
   mode: 'string' | 'stream',
   routeTree: AnyRoute,
   options?: {
+    notFoundRoute?: AnyRoute
+    defaultNotFoundComponent?: () => string
     disableGlobalCatchBoundary?: boolean
     defaultErrorComponent?: () => string
     defaultOnCatch?: (error: Error) => void
@@ -62,6 +65,30 @@ function createLazyErrorComponent() {
 }
 
 describe('errorComponent (server)', () => {
+  it.each(['loader', 'render'])(
+    'does not repeat %s reports while the error component suspends',
+    async (kind) => {
+      const error = new Error('failed')
+      const onCatch = vi.fn()
+      const fail = () => {
+        throw error
+      }
+      const root = createRootRoute({
+        loader: kind === 'loader' ? fail : undefined,
+        component: fail,
+        errorComponent: () => (
+          <Await promise={Promise.resolve('ready')}>
+            {(value) => <p>{value}</p>}
+          </Await>
+        ),
+        onCatch,
+      })
+      const html = await render('stream', root)
+      expect(html).toContain('ready')
+      expect(onCatch).toHaveBeenCalledTimes(kind === 'loader' ? 0 : 1)
+    },
+  )
+
   it('does not report loader errors again during direct Solid SSR', async () => {
     const onCatch = vi.fn()
     const root = createRootRoute({
@@ -85,6 +112,35 @@ describe('errorComponent (server)', () => {
   })
 
   describe.each(['string', 'stream'] as const)('%s rendering', (mode) => {
+    it.each(['route', 'default', 'built-in'])(
+      'a matched root guard uses the %s fallback before the legacy route',
+      async (owner) => {
+        const root = createRootRoute({
+          beforeLoad: () => {
+            throw notFound()
+          },
+          notFoundComponent:
+            owner === 'route' ? () => 'Route fallback' : undefined,
+        })
+        const html = await render(mode, root, {
+          defaultNotFoundComponent:
+            owner === 'built-in' ? undefined : () => 'Default fallback',
+          notFoundRoute: new NotFoundRoute({
+            getParentRoute: () => root,
+            component: () => 'Legacy fallback',
+          }),
+        })
+        expect(html).toContain(
+          owner === 'route'
+            ? 'Route fallback'
+            : owner === 'default'
+              ? 'Default fallback'
+              : 'Not Found',
+        )
+        expect(html).not.toContain('Legacy fallback')
+      },
+    )
+
     it('reports render errors to the catching route or the router default', async () => {
       const failure = new Error('render failed')
       const onCatch = vi.fn()
