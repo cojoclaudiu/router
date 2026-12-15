@@ -4,6 +4,7 @@ import {
   BaseRootRoute,
   BaseRoute,
   createControlledPromise,
+  isNotFoundMatch,
   notFound,
   redirect,
 } from '../src'
@@ -282,10 +283,45 @@ describe('concurrent route failure ordering', () => {
         expect(response?.status).toBe(404)
       }
       expect(lazyCalls).toBe(!isServer && phase === 'loader' ? 2 : 1)
-      expect(
-        router.state.matches.find((match) => match.error === notFoundError)
-          ?.routeId,
-      ).toBe(rootRoute.id)
+      expect(router.state.matches.find(isNotFoundMatch)).toMatchObject({
+        routeId: rootRoute.id,
+        error: { ...notFoundError, routeId: rootRoute.id },
+      })
+      expect(notFoundError.routeId).toBeUndefined()
+    },
+  )
+
+  test.each([false, true])(
+    'a catching layout needs its own loader to succeed (isServer=%s)',
+    async (isServer) => {
+      const error = new Error('layout unavailable')
+      const root = new BaseRootRoute({})
+      const parent = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'parent',
+        loader: () => {
+          throw error
+        },
+        notFoundComponent: () => null,
+      })
+      const child = new BaseRoute({
+        getParentRoute: () => parent,
+        path: 'child',
+        beforeLoad: () => {
+          throw notFound()
+        },
+      })
+      const router = createTestRouter({
+        routeTree: root.addChildren([parent.addChildren([child])]),
+        history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+        isServer,
+      })
+      if (isServer) {
+        expect((await loadServerResponse(router, '/parent/child')).status).toBe(500)
+      } else {
+        await router.load()
+      }
+      expect(router.state.matches[1]).toMatchObject({ status: 'error', error })
     },
   )
 

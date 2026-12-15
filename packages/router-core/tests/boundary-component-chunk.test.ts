@@ -273,6 +273,8 @@ describe('route boundary component preloads', () => {
     const loading = router.load()
     pendingLoads.push(loading)
     await vi.waitFor(() => expect(notFoundPreload).toHaveBeenCalledOnce())
+    componentGate.reject(componentError)
+    await expect(componentGate).rejects.toBe(componentError)
     notFoundGate.resolve()
     await loading
 
@@ -281,12 +283,52 @@ describe('route boundary component preloads', () => {
       _notFound: true,
     })
 
-    componentGate.reject(componentError)
-    await expect(componentGate).rejects.toBe(componentError)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
     expect(onError).not.toHaveBeenCalled()
   })
+
+  test.each([false, true])(
+    'waits for the layout and its outlet fallback together (isServer=%s)',
+    async (isServer) => {
+      const layoutGate = createControlledPromise<void>()
+      const fallbackGate = createControlledPromise<void>()
+      pendingGates.push(layoutGate, fallbackGate)
+      const layout = vi.fn(() => layoutGate)
+      const fallback = vi.fn(() => fallbackGate)
+      const root = new BaseRootRoute({})
+      const parent = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'parent',
+        component: Object.assign(() => null, { preload: layout }),
+        notFoundComponent: Object.assign(() => null, { preload: fallback }),
+      })
+      const child = new BaseRoute({
+        getParentRoute: () => parent,
+        path: 'child',
+        beforeLoad: () => {
+          throw notFound()
+        },
+      })
+      const router = createTestRouter({
+        routeTree: root.addChildren([parent.addChildren([child])]),
+        history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+        isServer,
+      })
+      const settled = vi.fn()
+      const loading = router.load().then(settled)
+      pendingLoads.push(loading)
+      await vi.waitFor(() => expect(fallback).toHaveBeenCalledOnce())
+      expect(layout).toHaveBeenCalledOnce()
+      fallbackGate.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(settled).not.toHaveBeenCalled()
+      layoutGate.resolve()
+      await loading
+      expect(router.state.matches[1]).toMatchObject({
+        status: 'success',
+        _notFound: true,
+      })
+    },
+  )
 
   test('a late normal component chunk cannot replace a selected not-found boundary', async () => {
     const componentGate = createControlledPromise<void>()
