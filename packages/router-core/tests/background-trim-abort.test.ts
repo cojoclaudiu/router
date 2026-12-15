@@ -212,7 +212,9 @@ test.each([undefined, '/layout'] as const)(
     await router.navigate({ to: '/layout/$id', params: { id: 'b' } })
     expect(router.state.matches[1]?.error).toMatchObject({ data: 'b' })
     refresh.resolve('refreshed')
-    await expect.poll(() => router.state.matches[1]?.loaderData).toBe('refreshed')
+    await expect
+      .poll(() => router.state.matches[1]?.loaderData)
+      .toBe('refreshed')
     expect(router.state.matches.find(isNotFoundMatch)).toMatchObject({
       routeId: layout.id,
       status: target ? 'notFound' : 'success',

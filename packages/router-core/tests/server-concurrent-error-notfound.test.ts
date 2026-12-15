@@ -317,7 +317,9 @@ describe('concurrent route failure ordering', () => {
         isServer,
       })
       if (isServer) {
-        expect((await loadServerResponse(router, '/parent/child')).status).toBe(500)
+        expect((await loadServerResponse(router, '/parent/child')).status).toBe(
+          500,
+        )
       } else {
         await router.load()
       }

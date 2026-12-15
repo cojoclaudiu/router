@@ -1000,7 +1000,10 @@ export async function getNotFoundBoundary(
   const routeId = outcome?.[0 /* kind */] === NOT_FOUND && outcome[1].routeId
   const source = indexed?.[0 /* index */] ?? matches.length - 1
   const target = routeId
-    ? Math.max(0, matches.findIndex((match) => match.routeId === routeId))
+    ? Math.max(
+        0,
+        matches.findIndex((match) => match.routeId === routeId),
+      )
     : source
   // A guard caps the reachable branch. A fuzzy miss can discover a deeper
   // lazy boundary than the fallback chosen from eager route options.
@@ -1205,10 +1208,14 @@ async function reduceLane(
     // Only serial failures and path misses limit later targets. A parallel
     // loader's provisional boundary says nothing about which guards ran.
     const limit = failure[2 /* boundary */] ?? readinessEnd
-    readinessEnd = failure[2 /* boundary */] ??= await boundaryOf(failure, limit)
+    readinessEnd = failure[2 /* boundary */] ??= await boundaryOf(
+      failure,
+      limit,
+    )
     for (const task of tasks) {
       if (
-        task[0 /* index */] >= readinessEnd + (failure[3 /* outlet */] ? 1 : 0)
+        task[0 /* index */] >=
+        readinessEnd + (failure[3 /* outlet */] ? 1 : 0)
       ) {
         break
       }

@@ -745,7 +745,9 @@ describe('loader skip or exec', () => {
       routeId: '/foo',
       data: 'shared',
     })
-    expect(preloaded?.at(-1)?.error).not.toBe(router.state.matches.at(-1)?.error)
+    expect(preloaded?.at(-1)?.error).not.toBe(
+      router.state.matches.at(-1)?.error,
+    )
     expect(router.state.matches.at(-1)).toMatchObject({
       routeId: '/foo',
       status: 'notFound',
@@ -2059,118 +2061,124 @@ describe('head execution', () => {
   })
 })
 
-describe.each([false, true])('notFound resolution (isServer=%s)', (isServer) => {
-  const path = '/layout/posts/post'
-  test.each([
-    ['beforeLoad', 'post', undefined, 'layout', 'layout', 'success'],
-    ['loader', 'post', undefined, 'layout', 'layout', 'success'],
-    ['loader', 'post', '/layout/posts', 'layout', 'layout', 'success'],
-    ['loader', 'post', '/layout', 'layout', 'layout', 'notFound'],
-    ['beforeLoad', 'post', undefined, 'post', 'post', 'notFound'],
-    ['loader', 'posts', path, 'posts', 'posts', 'notFound'],
-    ['loader', 'posts', path, 'none', 'post', 'notFound'],
-    ['beforeLoad', 'posts', path, 'none', 'posts', 'notFound'],
-    ['beforeLoad', 'posts', path, 'post', 'posts', 'notFound'],
-  ] as const)(
-    '%s in %s targeting %s with boundary at %s renders %s as %s',
-    async (hook, source, target, boundary, expected, status) => {
-      const missing = Object.freeze(
-        notFound({ routeId: target, data: 'missing' }),
-      )
-      const fail = () => {
-        throw missing
-      }
-      const fallback = () => null
-      const root = new BaseRootRoute({})
-      const layout = new BaseRoute({
-        getParentRoute: () => root,
-        path: 'layout',
-        loader: () => 'layout data',
-        notFoundComponent: boundary === 'layout' ? fallback : undefined,
-      })
-      const posts = new BaseRoute({
-        getParentRoute: () => layout,
-        path: 'posts',
-        notFoundComponent: boundary === 'posts' ? fallback : undefined,
-        ...(source === 'posts' && { [hook]: fail }),
-      })
-      const post = new BaseRoute({
-        getParentRoute: () => posts,
-        path: 'post',
-        notFoundComponent: boundary === 'post' ? fallback : undefined,
-        ...(source === 'post' && { [hook]: fail }),
-      })
-      const router = createTestRouter({
-        routeTree: root.addChildren([
-          layout.addChildren([posts.addChildren([post])]),
-        ]),
-        history: createMemoryHistory({ initialEntries: [path] }),
-        isServer,
-      })
-      if (isServer) {
-        expect((await loadServerResponse(router, path)).status).toBe(404)
-      } else {
-        await router.load()
-      }
-
-      const routeId = { layout, posts, post }[expected].id
-      const terminal = router.state.matches.find(
-        (match) => match.status !== 'success' || isNotFoundMatch(match),
-      )
-      expect(terminal).toMatchObject({
-        routeId,
-        status,
-        error: { routeId, data: 'missing' },
-      })
-      expect(router.state.matches[1]?.loaderData).toBe('layout data')
-    },
-  )
-
-  test.each(['beforeLoad', 'loader'] as const)(
-    'a failed parent loader cannot bypass a required %s',
-    async (hook) => {
-      const error = new Error('posts failed')
-      const root = new BaseRootRoute({})
-      const layout = new BaseRoute({
-        getParentRoute: () => root,
-        path: 'layout',
-        loader: () => {
-          throw notFound({ routeId: path })
-        },
-      })
-      const posts = new BaseRoute({
-        getParentRoute: () => layout,
-        path: 'posts',
-        [hook]: () => {
-          throw error
-        },
-      })
-      const childLoader = vi.fn()
-      const post = new BaseRoute({
-        getParentRoute: () => posts,
-        path: 'post',
-        loader: childLoader,
-        notFoundComponent: () => null,
-      })
-      const router = createTestRouter({
-        routeTree: root.addChildren([
-          layout.addChildren([posts.addChildren([post])]),
-        ]),
-        history: createMemoryHistory({ initialEntries: [path] }),
-        isServer,
-      })
-      await router.load()
-      if (hook === 'beforeLoad') {
-        expect(childLoader).not.toHaveBeenCalled()
-        expect(router.state.matches.find(isNotFoundMatch)?.routeId).toBe(
-          posts.id,
+describe.each([false, true])(
+  'notFound resolution (isServer=%s)',
+  (isServer) => {
+    const path = '/layout/posts/post'
+    test.each([
+      ['beforeLoad', 'post', undefined, 'layout', 'layout', 'success'],
+      ['loader', 'post', undefined, 'layout', 'layout', 'success'],
+      ['loader', 'post', '/layout/posts', 'layout', 'layout', 'success'],
+      ['loader', 'post', '/layout', 'layout', 'layout', 'notFound'],
+      ['beforeLoad', 'post', undefined, 'post', 'post', 'notFound'],
+      ['loader', 'posts', path, 'posts', 'posts', 'notFound'],
+      ['loader', 'posts', path, 'none', 'post', 'notFound'],
+      ['beforeLoad', 'posts', path, 'none', 'posts', 'notFound'],
+      ['beforeLoad', 'posts', path, 'post', 'posts', 'notFound'],
+    ] as const)(
+      '%s in %s targeting %s with boundary at %s renders %s as %s',
+      async (hook, source, target, boundary, expected, status) => {
+        const missing = Object.freeze(
+          notFound({ routeId: target, data: 'missing' }),
         )
-      } else {
-        expect(router.state.matches[2]).toMatchObject({ status: 'error', error })
-      }
-    },
-  )
-})
+        const fail = () => {
+          throw missing
+        }
+        const fallback = () => null
+        const root = new BaseRootRoute({})
+        const layout = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'layout',
+          loader: () => 'layout data',
+          notFoundComponent: boundary === 'layout' ? fallback : undefined,
+        })
+        const posts = new BaseRoute({
+          getParentRoute: () => layout,
+          path: 'posts',
+          notFoundComponent: boundary === 'posts' ? fallback : undefined,
+          ...(source === 'posts' && { [hook]: fail }),
+        })
+        const post = new BaseRoute({
+          getParentRoute: () => posts,
+          path: 'post',
+          notFoundComponent: boundary === 'post' ? fallback : undefined,
+          ...(source === 'post' && { [hook]: fail }),
+        })
+        const router = createTestRouter({
+          routeTree: root.addChildren([
+            layout.addChildren([posts.addChildren([post])]),
+          ]),
+          history: createMemoryHistory({ initialEntries: [path] }),
+          isServer,
+        })
+        if (isServer) {
+          expect((await loadServerResponse(router, path)).status).toBe(404)
+        } else {
+          await router.load()
+        }
+
+        const routeId = { layout, posts, post }[expected].id
+        const terminal = router.state.matches.find(
+          (match) => match.status !== 'success' || isNotFoundMatch(match),
+        )
+        expect(terminal).toMatchObject({
+          routeId,
+          status,
+          error: { routeId, data: 'missing' },
+        })
+        expect(router.state.matches[1]?.loaderData).toBe('layout data')
+      },
+    )
+
+    test.each(['beforeLoad', 'loader'] as const)(
+      'a failed parent loader cannot bypass a required %s',
+      async (hook) => {
+        const error = new Error('posts failed')
+        const root = new BaseRootRoute({})
+        const layout = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'layout',
+          loader: () => {
+            throw notFound({ routeId: path })
+          },
+        })
+        const posts = new BaseRoute({
+          getParentRoute: () => layout,
+          path: 'posts',
+          [hook]: () => {
+            throw error
+          },
+        })
+        const childLoader = vi.fn()
+        const post = new BaseRoute({
+          getParentRoute: () => posts,
+          path: 'post',
+          loader: childLoader,
+          notFoundComponent: () => null,
+        })
+        const router = createTestRouter({
+          routeTree: root.addChildren([
+            layout.addChildren([posts.addChildren([post])]),
+          ]),
+          history: createMemoryHistory({ initialEntries: [path] }),
+          isServer,
+        })
+        await router.load()
+        if (hook === 'beforeLoad') {
+          expect(childLoader).not.toHaveBeenCalled()
+          expect(router.state.matches.find(isNotFoundMatch)?.routeId).toBe(
+            posts.id,
+          )
+        } else {
+          expect(router.state.matches[2]).toMatchObject({
+            status: 'error',
+            error,
+          })
+        }
+      },
+    )
+  },
+)
 
 test('a new fuzzy miss clears a bubbled error even when reusing the layout loader', async () => {
   const root = new BaseRootRoute({})
@@ -2194,7 +2202,9 @@ test('a new fuzzy miss clears a bubbled error even when reusing the layout loade
     history: createMemoryHistory({ initialEntries: ['/layout/child'] }),
   })
   await router.load()
-  expect(router.state.matches[1]?.error).toMatchObject({ data: 'missing child' })
+  expect(router.state.matches[1]?.error).toMatchObject({
+    data: 'missing child',
+  })
   await router.navigate({ href: '/layout/unknown' })
   expect(router.state.matches[1]).toMatchObject({
     status: 'success',
