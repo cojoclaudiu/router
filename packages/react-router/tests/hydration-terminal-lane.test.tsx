@@ -1,4 +1,7 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { useId } from 'react'
+import { hydrateRoot } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { hydrate } from '@tanstack/router-core/ssr/client'
 import { dehydrateSsrMatchId } from '../../router-core/src/ssr/ssr-match-id'
@@ -9,7 +12,9 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
 } from '../src'
+import type { ErrorComponentProps } from '../src'
 import type { AnyRouteMatch } from '@tanstack/router-core'
 import type { TsrSsrGlobal } from '@tanstack/router-core/ssr/client'
 
@@ -51,6 +56,113 @@ afterEach(() => {
 })
 
 describe('hydration terminal lane', () => {
+  test.each(['local', 'default', 'ancestor'] as const)(
+    'hydrates the %s error boundary in place and retries the failing loader',
+    async (boundary) => {
+      const onCatch = vi.fn()
+      const onRecoverableError = vi.fn()
+      let failed = true
+
+      function Failure({ error, reset }: ErrorComponentProps) {
+        const id = useId()
+        return (
+          <button id={id} onClick={reset}>
+            {id}: {String(error)}
+          </button>
+        )
+      }
+
+      function makeRouter(isServer: boolean) {
+        const lazy = lazyRouteComponent(async () => ({ default: Failure }))
+        const root = createRootRoute({
+          component: () => (
+            <main>
+              <Outlet />
+            </main>
+          ),
+        })
+        const parent = createRoute({
+          getParentRoute: () => root,
+          path: 'parent',
+          component: () => (
+            <section>
+              <Outlet />
+            </section>
+          ),
+          errorComponent: lazy,
+        })
+        const child = createRoute({
+          getParentRoute: () => parent,
+          path: 'child',
+          loader: () => {
+            if (failed) {
+              throw new Error('loader failed')
+            }
+            return 'ready'
+          },
+          component: () => <p>Recovered</p>,
+          errorComponent:
+            boundary === 'ancestor'
+              ? false
+              : boundary === 'local'
+                ? Failure
+                : undefined,
+        })
+        return createRouter({
+          routeTree: root.addChildren([parent.addChildren([child])]),
+          history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+          isServer,
+          scrollRestoration: true,
+          defaultErrorComponent: lazy,
+          defaultOnCatch: onCatch,
+        })
+      }
+
+      const server = makeRouter(true)
+      const container = document.createElement('div')
+      vi.stubGlobal('window', undefined)
+      try {
+        await server.load()
+        container.innerHTML = renderToString(<RouterProvider router={server} />)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+      // Scroll restoration removes its script before hydration in the browser.
+      container.querySelector('script')?.remove()
+      const button = container.querySelector('main button')!
+      expect(button).toHaveTextContent('loader failed')
+      expect(!!button.closest('section')).toBe(boundary !== 'ancestor')
+      expect(onCatch).not.toHaveBeenCalled()
+
+      bootstrap(server.state.matches.map((match) => ({ match, ...match })))
+      const client = makeRouter(false)
+      await hydrate(client)
+      let root!: ReturnType<typeof hydrateRoot>
+      await act(async () => {
+        root = hydrateRoot(container, <RouterProvider router={client} />, {
+          onRecoverableError,
+        })
+      })
+      try {
+        expect(onRecoverableError).not.toHaveBeenCalled()
+        expect(container.querySelector('button')).toBe(button)
+        expect(onCatch).toHaveBeenCalledOnce()
+        expect(client.state.matches.map((match) => match.status)).toEqual([
+          'success',
+          'success',
+          'error',
+        ])
+        failed = false
+        await act(async () => {
+          fireEvent.click(button)
+        })
+        await vi.waitFor(() => expect(container).toHaveTextContent('Recovered'))
+      } finally {
+        await act(() => root.unmount())
+      }
+    },
+  )
+
   test('keeps server data while loading only the missing client suffix', async () => {
     const parentLoader = vi.fn(() => 'client-parent')
     const childLoader = vi.fn(() => 'client-child')

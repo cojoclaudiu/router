@@ -292,6 +292,55 @@ test('the first render after load shows the lazy ancestor error component', asyn
       return { default: MyErrorComponent }
     }),
   })
+
+  test.each([false, 'data-only'] as const)(
+    'SSR keeps the layout above a child with ssr: %s',
+    async (ssr) => {
+      const root = createRootRoute({
+        shellComponent: ({ children }) => (
+          <>
+            {children}
+            <Scripts />
+          </>
+        ),
+        component: () => (
+          <main>
+            <Outlet />
+          </main>
+        ),
+        errorComponent: MyErrorComponent,
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        ssr,
+        beforeLoad: throwFn,
+        pendingComponent: () => <p>Waiting for client</p>,
+      })
+      const response = await createRequestHandler({
+        request: new Request('http://localhost/'),
+        createRouter: () =>
+          createRouter({
+            routeTree: root.addChildren([child]),
+            isServer: true,
+          }),
+      })(({ router, responseHeaders }) =>
+        renderRouterToString({
+          router,
+          responseHeaders,
+          children: <RouterServer router={router} />,
+        }),
+      )
+      expect(response.status).toBe(ssr === false ? 200 : 500)
+      const html = new DOMParser().parseFromString(
+        await response.text(),
+        'text/html',
+      )
+      expect(html.querySelector('main')?.textContent).toContain(
+        'Waiting for client',
+      )
+    },
+  )
   const child = createRoute({
     getParentRoute: () => parent,
     path: 'child',
