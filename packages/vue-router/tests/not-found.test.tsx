@@ -1,8 +1,10 @@
-import { defineComponent } from 'vue'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { defineComponent, h, onBeforeUnmount } from 'vue'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/vue'
+import { createControlledPromise } from '@tanstack/router-core'
 
 import {
+  CatchNotFound,
   Link,
   Outlet,
   RouterProvider,
@@ -10,6 +12,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  isNotFoundMatch,
   notFound,
   rootRouteId,
 } from '../src'
@@ -288,40 +291,211 @@ test('component-thrown bare notFound renders current route notFoundComponent', a
   expect(screen.queryByTestId('root-not-found')).not.toBeInTheDocument()
 })
 
-test('component-thrown bare notFound falls back to nearest ancestor notFoundComponent', async () => {
-  const rootRoute = createRootRoute({
-    component: () => <Outlet />,
-    notFoundComponent: () => <span data-testid="root-not-found">Root</span>,
+test.each([
+  [undefined, '/parent', true],
+  ['/parent', '/parent', false],
+  ['/parent/layout', '/parent', true],
+  [rootRouteId, rootRouteId, false],
+] as const)(
+  'render-time notFound targeting %s preserves the right layouts',
+  async (routeId, owner, keepParent) => {
+    const missing = Object.freeze(notFound({ routeId, data: 'missing' }))
+    const onCatch = vi.fn()
+    const fallback = (props: NotFoundRouteProps) => (
+      <p>{`${props.routeId}: ${props.data}`}</p>
+    )
+    const root = createRootRoute({
+      component: () => (
+        <main>
+          <Outlet />
+        </main>
+      ),
+      notFoundComponent: fallback,
+    })
+    const parent = createRoute({
+      getParentRoute: () => root,
+      path: 'parent',
+      component: () => (
+        <section>
+          <Outlet />
+        </section>
+      ),
+      notFoundComponent: fallback,
+    })
+    const layout = createRoute({
+      getParentRoute: () => parent,
+      path: 'layout',
+      component: () => (
+        <article>
+          <Outlet />
+        </article>
+      ),
+    })
+    const child = createRoute({
+      getParentRoute: () => layout,
+      path: 'child',
+      component: () => {
+        throw missing
+      },
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([
+        parent.addChildren([layout.addChildren([child])]),
+      ]),
+      defaultErrorComponent: () => <p>Wrong boundary</p>,
+      defaultOnCatch: onCatch,
+      history,
+    })
+    render(<RouterProvider router={router} />)
+    await router.navigate({ to: '/parent/layout' })
+    const article = await screen.findByRole('article')
+    const section = article.closest('section')
+    const main = screen.getByRole('main')
+    await router.navigate({ to: '/parent/layout/child' })
+    const message = await screen.findByText(`${owner}: missing`)
+    expect(message.closest('main')).toBe(main)
+    expect(message.closest('section')).toBe(keepParent ? section : null)
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(router.state.matches.some(isNotFoundMatch)).toBe(false)
+    expect(onCatch).not.toHaveBeenCalled()
+    await router.navigate({ to: '/parent/layout' })
+    expect(await screen.findByRole('article')).toBeInTheDocument()
+  },
+)
+
+test('a custom CatchNotFound around Outlet takes precedence and resets on navigation', async () => {
+  const onCatch = vi.fn()
+  const root = createRootRoute({
+    component: () =>
+      h(CatchNotFound, {
+        children: h(Outlet),
+        onCatch,
+        fallback: () => <p>Custom fallback</p>,
+      }),
+    notFoundComponent: () => <p>Route fallback</p>,
   })
 
-  const parentRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/parent',
-    component: () => <Outlet />,
-    notFoundComponent: () => (
-      <span data-testid="parent-not-found">Parent not found</span>
-    ),
-  })
-
-  const childRoute = createRoute({
-    getParentRoute: () => parentRoute,
-    path: '/child',
+  const index = createRoute({
+    getParentRoute: () => root,
+    path: '/',
     component: () => {
       throw notFound()
     },
   })
-
+  const next = createRoute({
+    getParentRoute: () => root,
+    path: 'next',
+    component: () => <p>Next</p>,
+  })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([parentRoute.addChildren([childRoute])]),
+    routeTree: root.addChildren([index, next]),
     history,
-    notFoundMode: 'fuzzy',
+  })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('Custom fallback')).toBeInTheDocument()
+  await router.navigate({ to: '/next' })
+  expect(await screen.findByText('Next')).toBeInTheDocument()
+  expect(onCatch).toHaveBeenCalledOnce()
+})
+
+test('a departing route cannot replace the next outlet with its 404', async () => {
+  const root = createRootRoute({
+    notFoundComponent: () => <p>Missing</p>,
+  })
+  const index = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: defineComponent(() => {
+      onBeforeUnmount(() => {
+        throw notFound()
+      })
+      return () => <p>Leaving</p>
+    }),
+  })
+  const next = createRoute({
+    getParentRoute: () => root,
+    path: 'next',
+    component: () => <p>Next</p>,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([index, next]),
+    history,
+  })
+  render(<RouterProvider router={router} />)
+  await screen.findByText('Leaving')
+  await router.navigate({ to: '/next' })
+  expect(await screen.findByText('Next')).toBeInTheDocument()
+})
+
+test('CatchNotFound catches throws directly in the default slot', async () => {
+  const root = createRootRoute({
+    component: () =>
+      h(
+        CatchNotFound,
+        {
+          fallback: (error) => <p>{String(error.data)}</p>,
+        },
+        {
+          default: () => {
+            throw notFound({ data: 'Direct slot' })
+          },
+        },
+      ),
   })
 
+  const router = createRouter({ routeTree: root, history })
   render(<RouterProvider router={router} />)
-  await router.navigate({ to: '/parent/child' })
+  expect(await screen.findByText('Direct slot')).toBeInTheDocument()
+})
 
-  expect(await screen.findByTestId('parent-not-found')).toBeInTheDocument()
-  expect(screen.queryByTestId('root-not-found')).not.toBeInTheDocument()
+test('CatchNotFound retries its outlet when the pending child settles', async () => {
+  const loader = createControlledPromise<void>()
+  const root = createRootRoute({
+    component: () => (
+      <CatchNotFound fallback={() => <p>Missing</p>}>
+        <Outlet />
+      </CatchNotFound>
+    ),
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    loader: () => loader,
+    pendingMs: 0,
+    pendingMinMs: 0,
+    pendingComponent: () => {
+      throw notFound()
+    },
+    component: () => <p>Ready</p>,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([child]),
+    history,
+  })
+  render(<RouterProvider router={router} />)
+  try {
+    await screen.findByText('Missing')
+  } finally {
+    loader.resolve()
+  }
+  expect(await screen.findByText('Ready')).toBeInTheDocument()
+})
+
+test('an unhandled render-time notFound reaches error handling, not the loader fallback', async () => {
+  const root = createRootRoute({
+    component: () => {
+      throw notFound()
+    },
+  })
+  const router = createRouter({
+    routeTree: root,
+    history,
+    defaultNotFoundComponent: () => <p>Loader fallback</p>,
+  })
+  render(<RouterProvider router={router} />)
+  expect(
+    await screen.findByRole('heading', { name: 'Error' }),
+  ).toBeInTheDocument()
 })
 
 test('beforeLoad notFound with routeId targets root notFoundComponent', async () => {

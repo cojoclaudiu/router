@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/vue'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import { createControlledPromise } from '@tanstack/router-core'
 
 import {
@@ -10,6 +10,7 @@ import {
   Outlet,
   RouterProvider,
   createLazyRoute,
+  createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
@@ -285,6 +286,118 @@ test('ancestor route errorComponent resets when a background child generation re
       await Promise.allSettled([invalidation])
     }
   }
+})
+
+test('a lazy ancestor error component supersedes the default used while pending', async () => {
+  const options = createLazyRoute('/parent')({
+    errorComponent: MyErrorComponent,
+  })
+  const lazy = createControlledPromise<typeof options>()
+  const root = createRootRoute()
+  const parent = createRoute({
+    getParentRoute: () => root,
+    path: 'parent',
+  }).lazy(() => lazy)
+  const child = createRoute({
+    getParentRoute: () => parent,
+    path: 'child',
+    errorComponent: false,
+    loader: throwFn,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([parent.addChildren([child])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+    defaultPendingMs: 0,
+    defaultPendingMinMs: 0,
+    defaultPendingComponent: () => <p>Loading</p>,
+    defaultErrorComponent: () => <p>Default</p>,
+  })
+  render(<RouterProvider router={router} />)
+  try {
+    await screen.findByText('Loading')
+  } finally {
+    lazy.resolve(options)
+  }
+  expect(await screen.findByText('Error: error thrown')).toBeInTheDocument()
+})
+
+test.each([true, false])(
+  'reports a child loader failure once and recovers after retry (route onCatch: %s)',
+  async (routeCatch) => {
+    const onCatch = vi.fn()
+    const defaultOnCatch = vi.fn()
+    const rootLoader = vi.fn(() => 'layout')
+    const boom = new Error('child failure')
+    let fail = false
+    const root = createRootRoute({
+      loader: rootLoader,
+      staleTime: Infinity,
+      errorComponent: ({ reset }) => <button onClick={reset}>Retry</button>,
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      loader: () => {
+        if (fail) {
+          throw boom
+        }
+        return 'ok'
+      },
+      component: () => <p>Ready</p>,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([child]),
+      history: createMemoryHistory(),
+      defaultOnCatch,
+    })
+    render(<RouterProvider router={router} />)
+    await screen.findByText('Ready')
+    if (routeCatch) {
+      root.update({ onCatch })
+    }
+    fail = true
+    await router.invalidate({ filter: (match) => match.routeId === child.id })
+    const retry = await screen.findByText('Retry')
+    fail = false
+    await fireEvent.click(retry)
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    expect(
+      routeCatch ? onCatch : defaultOnCatch,
+    ).toHaveBeenCalledExactlyOnceWith(boom)
+    expect(routeCatch ? defaultOnCatch : onCatch).not.toHaveBeenCalled()
+    expect(rootLoader).toHaveBeenCalledOnce()
+  },
+)
+
+test('CatchBoundary catches a direct slot throw and forwards fallback errors', async () => {
+  const onCatch = vi.fn()
+  const error = new Error('direct slot')
+  render(
+    defineComponent(
+      () => () =>
+        h(CatchBoundary, {
+          getResetKey: () => 0,
+          errorComponent: MyErrorComponent,
+          children: h(
+            CatchBoundary,
+            {
+              getResetKey: () => 0,
+              errorComponent: ({ error: cause }: ErrorComponentProps) => {
+                throw cause
+              },
+              onCatch,
+            },
+            {
+              default: () => {
+                throw error
+              },
+            },
+          ),
+        }),
+    ),
+  )
+  expect(await screen.findByText('Error: direct slot')).toBeInTheDocument()
+  expect(onCatch).toHaveBeenCalledExactlyOnceWith(error)
 })
 
 test.each([

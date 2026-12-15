@@ -9,10 +9,12 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   notFound,
 } from '../src'
 import { dehydrateToBootstrap } from './ssr-test-utils'
 import type { TsrSsrGlobal } from '@tanstack/router-core/ssr/client'
+import type { ErrorComponentProps } from '../src'
 
 declare global {
   interface Window {
@@ -32,6 +34,116 @@ afterEach(async () => {
 })
 
 describe('hydrating a server-capped boundary lane', () => {
+  test.each([
+    ['ancestor', true],
+    ['root', true],
+    ['default', false],
+    ['global', true],
+    ['notFound', false],
+    ['data-only', true],
+  ] as const)(
+    'hydrates the correct fallback for a child failure (%s) without a mismatch',
+    async (owner, restore) => {
+      const makeRouter = (isServer: boolean) => {
+        const root = createRootRoute({
+          shellComponent: Vue.defineComponent(
+            (_, { slots }) =>
+              () =>
+                Vue.h('main', [...slots.default!(), Vue.h('footer', 'End')]),
+          ),
+          errorComponent: owner === 'root' ? () => <p>Root</p> : undefined,
+          notFoundComponent: () => <p>Root 404</p>,
+        })
+        const parent = createRoute({
+          getParentRoute: () => root,
+          path: 'parent',
+          component: () => (
+            <section>
+              <Outlet />
+            </section>
+          ),
+          notFoundComponent: () => <p>Missing</p>,
+          errorComponent:
+            owner === 'global' || owner === 'root'
+              ? undefined
+              : lazyRouteComponent(async () => ({
+                  default: ({ error }: ErrorComponentProps) => (
+                    <p>Ancestor: {String(error)}</p>
+                  ),
+                })),
+        })
+        const child = createRoute({
+          getParentRoute: () => parent,
+          path: 'child',
+          ssr: owner === 'data-only' ? 'data-only' : true,
+          pendingComponent: () => <p>Pending</p>,
+          errorComponent: owner === 'ancestor' ? false : undefined,
+          loader: () => {
+            throw owner === 'notFound' ? notFound() : new Error('failed')
+          },
+          component: () => <p>Child</p>,
+        })
+        return createRouter({
+          routeTree: root.addChildren([parent.addChildren([child])]),
+          history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+          defaultPendingMinMs: 0,
+          defaultErrorComponent:
+            owner === 'ancestor' || owner === 'default'
+              ? () => <p>Default</p>
+              : undefined,
+          scrollRestoration: restore || (() => false),
+          isServer,
+        })
+      }
+      const server = makeRouter(true)
+      testCleanups.push(() => server.serverSsr?.cleanup())
+      window.$_TSR = await dehydrateToBootstrap(server)
+      const container = document.createElement('div')
+      container.innerHTML = await renderToString(
+        Vue.createSSRApp(() => <RouterProvider router={server} />),
+      )
+      expect(container.firstChild).toBe(container.querySelector('main'))
+      expect(container.querySelector('section') !== null).toBe(
+        owner !== 'ancestor' && owner !== 'root',
+      )
+      // The inline restoration script removes itself before Vue hydrates.
+      expect(container.querySelectorAll('script')).toHaveLength(restore ? 1 : 0)
+      container.querySelector('script')?.remove()
+      const expected = {
+        ancestor: 'Ancestor: Error: failed',
+        root: 'Root',
+        default: 'Default',
+        global: '',
+        notFound: 'Missing',
+        'data-only': 'Pending',
+      }[owner]
+      expect(container.textContent).toBe(`${expected}End`)
+      const original = container.querySelector('p')
+      const client = makeRouter(false)
+      await hydrateRouter(client)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const app = Vue.createSSRApp(() => <RouterProvider router={client} />)
+      app.mount(container)
+      testCleanups.push(() => app.unmount())
+      await Vue.nextTick()
+      if (owner === 'global') {
+        expect(container.querySelector('.error h1')).toHaveTextContent('Error')
+        expect(container).toHaveTextContent('failed')
+      } else if (owner === 'data-only') {
+        await vi.waitFor(() =>
+          expect(container).toHaveTextContent('Ancestor: Error: failed'),
+        )
+      } else {
+        expect(container.querySelector('p')).toBe(original)
+        expect(container.textContent).toBe(`${expected}End`)
+      }
+      expect([error.mock.calls, warn.mock.calls].flat(2).join(' ')).not.toMatch(
+        /hydration|mismatch/i,
+      )
+    },
+  )
+
   test.each([
     ['error', 'parent'],
     ['notFound', 'parent'],
