@@ -448,6 +448,34 @@ test('defaultNotFoundComponent and notFoundComponent receives data props via spr
   expect(errorMessageComponent).toHaveTextContent(customData.message)
 })
 
+test.each(['Root fallback', 'Default fallback', 'Not Found'])(
+  'a root guard 404 renders %s instead of the legacy notFoundRoute',
+  async (expected) => {
+    const root = createRootRoute({
+      beforeLoad: () => {
+        throw notFound()
+      },
+      notFoundComponent:
+        expected === 'Root fallback' ? () => <p>Root fallback</p> : undefined,
+    })
+    const index = createRoute({ getParentRoute: () => root, path: '/' })
+    const router = createRouter({
+      history,
+      routeTree: root.addChildren([index]),
+      defaultNotFoundComponent:
+        expected === 'Not Found' ? undefined : () => <p>Default fallback</p>,
+      notFoundRoute: createRoute({
+        getParentRoute: () => root,
+        path: '/404',
+        component: () => <p>Legacy fallback</p>,
+      }),
+    })
+
+    render(<RouterProvider router={router} />)
+    expect(await screen.findByText(expected)).toBeInTheDocument()
+  },
+)
+
 test.each([true, false])(
   'CatchNotFound around the outlet wins before the layout fallback (configured: %s)',
   async (configured) => {

@@ -223,9 +223,11 @@ export const Route = createFileRoute('/posts/$postId')({
 
 # React
 
-On the client, a child that throws `notFound()` keeps the catching parent's layout mounted. Targeting a non-root layout with `routeId` normally replaces its component. If the layout wraps its `<Outlet />` in `<CatchNotFound>`, that boundary handles the throw first and the layout stays mounted, even when the child targets it.
+On the client, if a child throws `notFound()` without a `routeId`, its own `notFoundComponent` handles the throw first. If the throw reaches a parent layout, the layout stays mounted and its `<Outlet />` shows the fallback.
 
-Without a `notFoundComponent` or `CatchNotFound` boundary, the throw reaches error handling. `defaultNotFoundComponent` only applies to not-found state recorded by the router.
+Targeting a non-root layout with `routeId` normally replaces its component. A `<CatchNotFound>` around the layout's `<Outlet />` takes precedence over the layout's fallback and keeps the layout mounted, even when the child targets it.
+
+If the root has no `notFoundComponent`, it can use the legacy `notFoundRoute` component for a render-time throw. Without a matching handler, the throw reaches error handling. `defaultNotFoundComponent` only applies to not-found state recorded by the router.
 
 React error boundaries don't catch render errors on the server, so throw from `beforeLoad` or `loader` when the server needs to return a 404.
 
@@ -274,7 +276,7 @@ See [SSR guide](./ssr.md) for more information.
 
 The `NotFoundRoute` API is deprecated in favor of `notFoundComponent`. The `NotFoundRoute` API will be removed in a future release.
 
-**The `notFound` function and `notFoundComponent` will not work when using `NotFoundRoute`.**
+While `notFoundRoute` is configured, unmatched URLs use that route instead of `notFoundComponent`. This is separate from throwing `notFound()` in a `beforeLoad` or `loader` on a matched URL.
 
 The main differences are:
 

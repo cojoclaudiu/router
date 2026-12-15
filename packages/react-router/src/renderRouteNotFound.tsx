@@ -18,9 +18,10 @@ export function renderRouteNotFound(
 ) {
   // The route tree can change while the previous outlet is still mounted.
   const route = router.routesById[routeId]
-  const Component =
-    (route && getNotFoundComponent(router, route)) ||
-    (recorded && router.options.defaultNotFoundComponent)
+  const Component = recorded
+    ? (route?.options.notFoundComponent ??
+      router.options.defaultNotFoundComponent)
+    : route && getNotFoundComponent(router, route)
   // Only recorded misses get the router's default or built-in fallback.
   if (!Component && !recorded) {
     return
