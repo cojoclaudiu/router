@@ -693,7 +693,7 @@ async function executeServerLane(
     signal?.throwIfAborted()
     if (match.ssr === true) {
       try {
-        await loadBoundaryChunk(getRoute(router, match), match)
+        await loadBoundaryChunk(router, lane.matches, boundary, signal)
       } catch {}
     }
   }

@@ -705,6 +705,12 @@ readiness has already been consumed.
 Terminal boundary-component preloading is best effort during normal loading; it
 does not start a second failure-selection algorithm.
 
+An ordinary error stays on the throwing match. Only its component lookup walks
+up the matched branch, using `errorComponent ?? defaultErrorComponent` at each
+level. `false` skips that level, including its default. Server loads only do
+this for renderable errors. Hydration waits for lazy options before choosing
+the component and treats a failed import as a failed handoff at that match.
+
 On the client, lazy/chunk readiness starts independently of loader completion
 and notifies pending selection when it settles. A `pendingComponent` installed
 by lazy options can therefore become the visible boundary while an eager loader

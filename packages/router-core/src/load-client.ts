@@ -40,11 +40,10 @@ export function replaceRouteChunk(
   route._lazy = undefined
 }
 
-function preloadComponent(
-  route: AnyRoute,
-  type: RouteComponentType,
-): Promise<void> | undefined {
-  return (route.options[type] as any)?.preload?.()
+function preloadComponent(component: unknown) {
+  return (
+    component as { preload?: () => Promise<void> | undefined } | undefined
+  )?.preload?.()
 }
 
 function loadComponents(
@@ -52,12 +51,12 @@ function loadComponents(
   onPendingReady?: () => void,
   task?: LoaderTask,
 ): Promise<void> | undefined {
-  const component = preloadComponent(route, 'component')
+  const component = preloadComponent(route.options.component)
   if (task && route.options.pendingComponent) {
     // A retained layout needs its own import, not the pending UI.
     task.layout = component ?? null
   }
-  let pending = preloadComponent(route, 'pendingComponent')
+  let pending = preloadComponent(route.options.pendingComponent)
   if (onPendingReady) {
     if (pending) {
       pending = pending.then(onPendingReady)
@@ -82,7 +81,7 @@ export function loadRouteChunk(
     componentType === false
       ? undefined
       : componentType
-        ? preloadComponent(route, componentType)
+        ? preloadComponent(route.options[componentType])
         : loadComponents(route, onPendingReady, task)
   const current = route._lazy
   if (current) {
@@ -1107,20 +1106,69 @@ async function preloadBoundary(
   await loadRouteChunk(route, component)
 }
 
+function preloadErrorComponent(
+  router: AnyRouter,
+  matches: Array<AnyRouteMatch>,
+  index: number,
+  signal: AbortSignal | undefined,
+  loading?: Promise<void>,
+): Promise<void> | undefined {
+  if (loading) {
+    return loading.then(() =>
+      preloadErrorComponent(router, matches, index, signal),
+    )
+  }
+  // A failed earlier hydration chunk can retire this suffix while we wait.
+  if (signal?.aborted || index >= matches.length) {
+    return
+  }
+  for (let i = index; i >= 0; i--) {
+    const route = getRoute(router, matches[i]!)
+    // Hydration started the ancestors in parallel. Join pending options,
+    // but don't look past a failed import or start a replacement.
+    if (i < index && route.lazyFn && route._lazy !== true) {
+      return route._lazy?.then(() =>
+        preloadErrorComponent(router, matches, i, signal),
+      )
+    }
+    const component =
+      route.options.errorComponent ??
+      (router.options as { defaultErrorComponent?: unknown })
+        .defaultErrorComponent
+    if (component) {
+      return preloadComponent(component)
+    }
+  }
+}
+
 export function loadBoundaryChunk(
-  route: AnyRoute,
-  match: AnyRouteMatch,
+  router: AnyRouter,
+  matches: Array<AnyRouteMatch>,
+  index: number,
+  signal?: AbortSignal,
   layoutChunk?: LoaderTask,
 ) {
+  const match = matches[index]!
+  const route = getRoute(router, match)
+  if (match.status === 'error') {
+    // The throwing route may not have started its normal chunk (e.g. a
+    // beforeLoad failure). An import failure still leaves eager options.
+    let loading
+    if (!signal?.aborted && route.lazyFn && route._lazy !== true) {
+      try {
+        loading = loadRouteChunk(route, false)?.catch(() => {})
+      } catch {
+        // A lazy factory can also throw synchronously.
+      }
+    }
+    return preloadErrorComponent(router, matches, index, signal, loading)
+  }
   return match._notFound
     ? Promise.allSettled([
         preloadBoundary(route, 'component', layoutChunk),
         preloadBoundary(route, 'notFoundComponent'),
       ])
-    : loadRouteChunk(
-        route,
-        match.status === 'error' ? 'errorComponent' : 'notFoundComponent',
-      )
+    : loadRouteChunk(route, 'notFoundComponent')
 }
 
 function discardBackground(router: AnyRouter, lane: Lane<any>): void {
@@ -1324,14 +1372,21 @@ async function reduceLane(
     }
     try {
       await waitFor<unknown>(
-        loadBoundaryChunk(getRoute(router, match), match, layoutChunk),
+        loadBoundaryChunk(
+          router,
+          matches,
+          boundary,
+          controller.signal,
+          layoutChunk,
+        ),
         controller.signal,
       )
-    } catch (cause) {
-      if (cause === controller.signal && controller.signal.aborted) {
-        discardBackground(router, lane)
-        return CANCELED_OUTCOME
-      }
+    } catch {
+      // A boundary preload failure does not replace the selected error.
+    }
+    if (controller.signal.aborted) {
+      discardBackground(router, lane)
+      return CANCELED_OUTCOME
     }
     if (!failure) {
       match.status = 'success'
@@ -2480,7 +2535,15 @@ export async function hydrate(router: AnyRouter): Promise<void> {
         chunk =
           status === 'success'
             ? loadRouteChunk(route)
-            : loadBoundaryChunk(route, match)
+            : match.status === 'error'
+              ? preloadErrorComponent(
+                  router,
+                  committed,
+                  index,
+                  controller.signal,
+                  loadRouteChunk(route, false),
+                )
+              : loadRouteChunk(route, 'notFoundComponent')
       }
       if (chunk) {
         chunks[index] = chunk.then(

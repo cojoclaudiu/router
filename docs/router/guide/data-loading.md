@@ -584,6 +584,8 @@ The `routeOptions.errorComponent` option is a component that is rendered when an
 - `error` - The caught value (`unknown` in React and Vue; `Error` in Solid)
 - `reset` - A function to reset the internal `CatchBoundary`
 
+When a route fails to load, TanStack Router preloads the error component before `router.load()` resolves. It checks the failing route first, then its ancestors. At each level, `defaultErrorComponent` applies if the route has no `errorComponent`. Set `errorComponent: false` to skip that level, including the default. The error stays on the match that failed.
+
 `ErrorComponentProps` defaults its `error` property to `unknown` in React and Vue, where you must narrow the value before accessing properties such as `message`. In Solid, it defaults to `Error`. `ErrorComponentProps<MyError>` can describe an error after you have narrowed it; it does not restrict what a route can throw. This applies to boundary components and `onCatch` callbacks, including `defaultOnCatch`; it does not change the `onError` callback.
 
 React and Vue boundaries pass through the caught value, including falsy values. Solid wraps non-`Error` throws in an `Error` whose `cause` contains the original value. This also applies to Solid error components rendered during SSR: existing `Error` instances are preserved, strings become the error message, and other values use the message `Unknown error`. Router state and loader `onError` callbacks retain the original value.
