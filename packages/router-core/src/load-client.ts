@@ -1106,70 +1106,66 @@ async function preloadBoundary(
   await loadRouteChunk(route, component)
 }
 
-function preloadErrorComponent(
-  router: AnyRouter,
-  matches: Array<AnyRouteMatch>,
-  index: number,
-  signal: AbortSignal | undefined,
-  loading?: Promise<void>,
-): Promise<void> | undefined {
-  if (loading) {
-    return loading.then(() =>
-      preloadErrorComponent(router, matches, index, signal),
-    )
-  }
-  // A failed earlier hydration chunk can retire this suffix while we wait.
-  if (signal?.aborted || index >= matches.length) {
-    return
-  }
-  for (let i = index; i >= 0; i--) {
-    const route = getRoute(router, matches[i]!)
-    // Hydration started the ancestors in parallel. Join pending options,
-    // but don't look past a failed import or start a replacement.
-    if (i < index && route.lazyFn && route._lazy !== true) {
-      return route._lazy?.then(() =>
-        preloadErrorComponent(router, matches, i, signal),
-      )
-    }
-    const component =
-      route.options.errorComponent ??
-      (router.options as { defaultErrorComponent?: unknown })
-        .defaultErrorComponent
-    if (component) {
-      return preloadComponent(component)
-    }
-  }
-  return
-}
-
 export function loadBoundaryChunk(
   router: AnyRouter,
   matches: Array<AnyRouteMatch>,
   index: number,
   signal?: AbortSignal,
-  layoutChunk?: LoaderTask,
+  layoutChunk?: LoaderTask | 'hydrate',
 ) {
   const match = matches[index]!
-  const route = getRoute(router, match)
-  if (match.status === 'error') {
-    // The throwing route may not have started its normal chunk (e.g. a
-    // beforeLoad failure). An import failure still leaves eager options.
-    let loading
-    if (!signal?.aborted && route.lazyFn && route._lazy !== true) {
-      try {
-        loading = loadRouteChunk(route, false)?.catch(() => {})
-      } catch {
-        // A lazy factory can also throw synchronously.
+  let route = getRoute(router, match)
+  const hydrating = layoutChunk === 'hydrate'
+  if (match._notFound) {
+    const chunks = [
+      hydrating
+        ? loadRouteChunk(route)
+        : preloadBoundary(route, 'component', layoutChunk),
+      preloadBoundary(route, 'notFoundComponent'),
+    ]
+    return hydrating ? Promise.all(chunks) : Promise.allSettled(chunks)
+  }
+  if (match.status !== 'error') {
+    return loadRouteChunk(route, 'notFoundComponent')
+  }
+
+  if (signal?.aborted) {
+    return
+  }
+  let i = index
+  function preload(): Promise<void> | undefined {
+    // An earlier hydration import can retire the throwing match while we wait.
+    while (!signal?.aborted && matches[index]) {
+      const component =
+        route.options.errorComponent ??
+        (router.options as { defaultErrorComponent?: unknown })
+          .defaultErrorComponent
+      if (component) {
+        return preloadComponent(component)
+      }
+      if (!i) {
+        break
+      }
+      route = getRoute(router, matches[--i]!)
+      // Hydration already started ancestor imports. Never retry a failed one.
+      if (route.lazyFn && route._lazy !== true) {
+        return route._lazy?.then(preload)
       }
     }
-    return preloadErrorComponent(router, matches, index, signal, loading)
+    return
   }
-  return match._notFound
-    ? Promise.allSettled([
-        preloadBoundary(route, 'component', layoutChunk),
-        preloadBoundary(route, 'notFoundComponent'),
-      ])
-    : loadRouteChunk(route, 'notFoundComponent')
+  // Only normal loads can recover with eager options after a failed import.
+  let loading
+  try {
+    loading = loadRouteChunk(route, false)
+  } catch (error) {
+    if (hydrating) {
+      throw error
+    }
+  }
+  return loading
+    ? loading.then(preload, hydrating ? undefined : preload)
+    : preload()
 }
 
 function discardBackground(router: AnyRouter, lane: Lane<any>): void {
@@ -2519,33 +2515,15 @@ export async function hydrate(router: AnyRouter): Promise<void> {
     }
 
     // Start imports together, but retire the suffix in route order.
+    // Fuzzy lookup can reveal a lazy pending component on the server.
+    if (pending && (index !== pendingBoundary || !dehydrated.p)) {
+      break
+    }
     try {
-      let chunk
-      if (pending) {
-        // Fuzzy lookup can reveal a lazy pending component on the server.
-        if (index !== pendingBoundary || !dehydrated.p) {
-          break
-        }
-        chunk = loadRouteChunk(route, 'pendingComponent')
-      } else if (match._notFound) {
-        chunk = Promise.all([
-          loadRouteChunk(route),
-          preloadBoundary(route, 'notFoundComponent'),
-        ])
-      } else {
-        chunk =
-          status === 'success'
-            ? loadRouteChunk(route)
-            : match.status === 'error'
-              ? preloadErrorComponent(
-                  router,
-                  committed,
-                  index,
-                  controller.signal,
-                  loadRouteChunk(route, false),
-                )
-              : loadRouteChunk(route, 'notFoundComponent')
-      }
+      const chunk =
+        terminal && !pending
+          ? loadBoundaryChunk(router, committed, index, signal, 'hydrate')
+          : loadRouteChunk(route, pending ? 'pendingComponent' : undefined)
       if (chunk) {
         chunks[index] = chunk.then(
           () => true,
