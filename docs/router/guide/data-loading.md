@@ -586,6 +586,14 @@ The `routeOptions.errorComponent` option is a component that is rendered when an
 
 When a route fails to load, TanStack Router preloads the error component before `router.load()` resolves. It checks the failing route first, then its ancestors. At each level, `defaultErrorComponent` applies if the route has no `errorComponent`. Set `errorComponent: false` to skip that level, including the default. The error stays on the match that failed.
 
+<!-- ::start:framework -->
+
+# React
+
+React renders that component in place during server rendering and hydration. For a failed `beforeLoad` or `loader`, `reset()` retries the failing match. For an error thrown while rendering, `reset()` retries the component.
+
+<!-- ::end:framework -->
+
 `ErrorComponentProps` defaults its `error` property to `unknown` in React and Vue, where you must narrow the value before accessing properties such as `message`. In Solid, it defaults to `Error`. `ErrorComponentProps<MyError>` can describe an error after you have narrowed it; it does not restrict what a route can throw. This applies to boundary components and `onCatch` callbacks, including `defaultOnCatch`; it does not change the `onError` callback.
 
 React and Vue boundaries pass through the caught value, including falsy values. Solid wraps non-`Error` throws in an `Error` whose `cause` contains the original value. This also applies to Solid error components rendered during SSR: existing `Error` instances are preserved, strings become the error message, and other values use the message `Unknown error`. Router state and loader `onError` callbacks retain the original value.
@@ -625,7 +633,7 @@ export const Route = createFileRoute('/posts')({
 })
 ```
 
-If the error was the result of a route load, you should instead call `router.invalidate()`, which will coordinate both a router reload and an error boundary reset:
+To reload the route tree and reset the error boundary together, call `router.invalidate()`:
 
 ```tsx
 // src/routes/posts.tsx

@@ -15,31 +15,7 @@ export function CatchNotFound(props: {
   const router = useRouter()
 
   if (isServer ?? router.isServer) {
-    const pathname = router.stores.location.get().pathname
-    const status = router.stores.status.get()
-    const resetKey = `not-found-${pathname}-${status}`
-
-    return (
-      <CatchBoundary
-        getResetKey={() => resetKey}
-        onCatch={(error, errorInfo) => {
-          if (isNotFound(error)) {
-            props.onCatch?.(error, errorInfo)
-          } else {
-            throw error
-          }
-        }}
-        errorComponent={({ error }) => {
-          if (isNotFound(error)) {
-            return props.fallback?.(error)
-          } else {
-            throw error
-          }
-        }}
-      >
-        {props.children}
-      </CatchBoundary>
-    )
+    return <>{props.children}</>
   }
 
   // TODO: Some way for the user to programmatically reset the not-found boundary?
@@ -50,23 +26,13 @@ export function CatchNotFound(props: {
   )
   // eslint-disable-next-line react-hooks/rules-of-hooks -- condition is static
   const status = useSelector(router.stores.status)
-  const resetKey = `not-found-${pathname}-${status}`
-
   return (
     <CatchBoundary
-      getResetKey={() => resetKey}
+      getResetKey={() => `${pathname}-${status}`}
+      _notFound={(error) => props.fallback?.(error)}
       onCatch={(error, errorInfo) => {
         if (isNotFound(error)) {
           props.onCatch?.(error, errorInfo)
-        } else {
-          throw error
-        }
-      }}
-      errorComponent={({ error }) => {
-        if (isNotFound(error)) {
-          return props.fallback?.(error)
-        } else {
-          throw error
         }
       }}
     >

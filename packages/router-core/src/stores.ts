@@ -75,6 +75,8 @@ export interface RouterStores<in out TRouteTree extends AnyRoute> {
   __store: RouterReadableStore<RouterState<TRouteTree>>
 
   byRoute: Map<string, MatchStore>
+  /** First terminal match of the presented branch, not the foreground lifecycle. */
+  terminal?: AnyRouteMatch
 
   /**
    * Get the stable atom for a route's presented match. The atom remains in the
@@ -138,6 +140,7 @@ export function createRouterStores<TRouteTree extends AnyRoute>(
 
     // non-reactive state
     byRoute,
+    terminal: undefined as AnyRouteMatch | undefined,
 
     // compatibility "big" state
     __store,
@@ -152,7 +155,13 @@ export function createRouterStores<TRouteTree extends AnyRoute>(
   // setters to update non-reactive utilities in sync with the reactive stores
   function setMatches(nextMatches: Array<AnyRouteMatch>) {
     const previousIds = ids.get()
-    const nextIds = nextMatches.map((match) => match.routeId)
+    store.terminal = undefined
+    const nextIds = nextMatches.map((match) => {
+      if (match.status !== 'success' || match._notFound) {
+        store.terminal ??= match
+      }
+      return match.routeId
+    })
 
     batch(() => {
       // Publish lane membership first so framework trees reconcile departures

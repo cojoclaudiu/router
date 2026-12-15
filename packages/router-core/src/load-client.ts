@@ -1106,6 +1106,33 @@ async function preloadBoundary(
   await loadRouteChunk(route, component)
 }
 
+function errorComponent(router: AnyRouter, route: AnyRoute) {
+  return (
+    route.options.errorComponent ??
+    (router.options as { defaultErrorComponent?: unknown })
+      .defaultErrorComponent
+  )
+}
+
+/** Return the descendant failure caught by this route, if any. */
+export function _getBoundaryError(
+  router: AnyRouter,
+  owner: AnyRouteMatch,
+): AnyRouteMatch | undefined {
+  const failure = router.stores.terminal
+  if (failure?.status !== 'error' || failure.index <= owner.index) {
+    return
+  }
+  let route = getRoute(router, failure)
+  while (route.id !== owner.routeId) {
+    if (errorComponent(router, route)) {
+      return
+    }
+    route = route.parentRoute!
+  }
+  return failure
+}
+
 export function loadBoundaryChunk(
   router: AnyRouter,
   matches: Array<AnyRouteMatch>,
@@ -1136,10 +1163,7 @@ export function loadBoundaryChunk(
   function preload(): Promise<void> | undefined {
     // An earlier hydration import can retire the throwing match while we wait.
     while (!signal?.aborted && matches[index]) {
-      const component =
-        route.options.errorComponent ??
-        (router.options as { defaultErrorComponent?: unknown })
-          .defaultErrorComponent
+      const component = errorComponent(router, route)
       if (component) {
         return preloadComponent(component)
       }

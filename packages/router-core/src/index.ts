@@ -105,6 +105,7 @@ export {
 export { isMatch } from './Matches'
 export {
   _getAssetMatches,
+  _getBoundaryError,
   _getRenderedMatches,
   _isRouteDeparting,
 } from './load-client'
