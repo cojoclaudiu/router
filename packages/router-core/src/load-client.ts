@@ -1139,6 +1139,7 @@ function preloadErrorComponent(
       return preloadComponent(component)
     }
   }
+  return
 }
 
 export function loadBoundaryChunk(
