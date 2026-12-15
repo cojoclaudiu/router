@@ -28,7 +28,7 @@ export const CatchNotFound = /* @__PURE__ */ Vue.defineComponent({
         ? undefined
         : useSelector(router.stores.matches)
     const fallback = ({ error }: ErrorComponentProps) =>
-      props.fallback?.(error as NotFoundError) ?? Vue.h(DefaultGlobalNotFound)
+      props.fallback?.(error as NotFoundError) ?? renderDefaultNotFound()
     const onError = (error: unknown) => {
       if (!isNotFound(error)) {
         throw error
@@ -50,9 +50,11 @@ export const CatchNotFound = /* @__PURE__ */ Vue.defineComponent({
   },
 })
 
-export const DefaultGlobalNotFound = Vue.defineComponent({
+export function renderDefaultNotFound() {
+  return Vue.h('p', 'Not Found')
+}
+
+export const DefaultGlobalNotFound = /* @__PURE__ */ Vue.defineComponent({
   name: 'DefaultGlobalNotFound',
-  setup() {
-    return () => Vue.h('p', null, 'Not Found')
-  },
+  render: renderDefaultNotFound,
 })

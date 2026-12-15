@@ -196,13 +196,11 @@ const MatchInner = Vue.defineComponent({
     const router = useRouter()
     const route: AnyRoute = router.routesById[props.match.routeId]
 
-    // A child can fail or recover without publishing a new parent match.
-    // Only mounted error boundaries need to observe those publications.
+    // Every presented lane, including background recovery, publishes fresh
+    // owner matches. No second subscription to the whole branch is needed.
     const descendant =
       !(isServer ?? router.isServer) && routeErrorComponent(router, route)
-        ? useSelector(router.stores.matches, () =>
-            _getBoundaryError(router, props.match),
-          )
+        ? Vue.computed(() => _getBoundaryError(router, props.match))
         : undefined
     if (descendant) {
       Vue.watch(

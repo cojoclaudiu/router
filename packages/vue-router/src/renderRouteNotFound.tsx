@@ -1,5 +1,5 @@
 import * as Vue from 'vue'
-import { DefaultGlobalNotFound } from './not-found'
+import { renderDefaultNotFound } from './not-found'
 import { renderInNonRouteComponentContext } from './nonRouteComponentContext'
 import type { AnyRoute, AnyRouter, NotFoundError } from '@tanstack/router-core'
 
@@ -33,7 +33,7 @@ export function renderRouteNotFound(
       )
     }
 
-    return Vue.h(DefaultGlobalNotFound)
+    return renderDefaultNotFound()
   }
 
   const props = {
