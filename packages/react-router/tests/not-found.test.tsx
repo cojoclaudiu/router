@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import {
   CatchNotFound,
@@ -10,6 +11,7 @@ import {
   createBrowserHistory,
   createControlledPromise,
   createLazyRoute,
+  createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
@@ -23,7 +25,7 @@ import {
   createRequestHandler,
   renderRouterToString,
 } from '../src/ssr/server'
-import type { NotFoundRouteProps, RouterHistory } from '../src'
+import type { AnyRouter, NotFoundRouteProps, RouterHistory } from '../src'
 
 let history: RouterHistory
 
@@ -494,6 +496,44 @@ test.each([true, false])(
     expect(onCatch).toHaveBeenCalledOnce()
   },
 )
+
+test('a removed layout cannot intercept a render-time notFound', async () => {
+  const root = createRootRoute({
+    component: () => (
+      <CatchNotFound fallback={() => <p>Explicit fallback</p>}>
+        <Outlet />
+      </CatchNotFound>
+    ),
+  })
+  const layout = createRoute({
+    getParentRoute: () => root,
+    path: 'parent',
+    notFoundComponent: () => <p>Old layout fallback</p>,
+  })
+  const child = createRoute({
+    getParentRoute: () => layout,
+    path: 'child',
+    component: function Child() {
+      const [missing, setMissing] = useState(false)
+      if (missing) {
+        throw notFound()
+      }
+      return <button onClick={() => setMissing(true)}>Show missing</button>
+    },
+  })
+  const router: AnyRouter = createRouter({
+    routeTree: root.addChildren([layout.addChildren([child])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+  })
+  render(<RouterProvider router={router} />)
+  const button = await screen.findByText('Show missing')
+
+  const next = createRootRoute()
+  const flat = createRoute({ getParentRoute: () => next, path: 'parent/child' })
+  router.update({ routeTree: next.addChildren([flat]) })
+  fireEvent.click(button)
+  expect(await screen.findByText('Explicit fallback')).toBeInTheDocument()
+})
 
 test.each(['unhandled', 'default', 'legacy'] as const)(
   'a render-time notFound without a route notFoundComponent reaches the %s boundary',

@@ -1,9 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { isNotFound } from '@tanstack/router-core'
 import { wrapInNonRouteComponentContext } from './nonRouteComponentContext'
-import type { NotFoundError } from '@tanstack/router-core'
 import type { ErrorRouteComponent } from './route'
 import type { ErrorInfo } from 'react'
 
@@ -12,8 +10,6 @@ export class CatchBoundary extends React.Component<{
   children: React.ReactNode
   errorComponent?: ErrorRouteComponent
   onCatch?: (error: unknown, errorInfo: ErrorInfo) => void
-  /** @internal Route boundaries handle not-found throws separately. */
-  _notFound?: (error: NotFoundError) => React.ReactNode
 }> {
   // Wrapping caught values keeps every possible thrown value truthy.
   state = { error: 0 } as { error: [unknown] | 0; resetKey?: unknown }
@@ -41,16 +37,7 @@ export class CatchBoundary extends React.Component<{
       return this.props.children
     }
     const error = caught[0]
-    const { _notFound, errorComponent } = this.props
-    if (_notFound) {
-      if (isNotFound(error)) {
-        return _notFound(error)
-      }
-      if (!errorComponent) {
-        throw error
-      }
-    }
-    const Component = errorComponent ?? ErrorComponent
+    const Component = this.props.errorComponent ?? ErrorComponent
     const element = <Component error={error} reset={this.reset} />
     return process.env.NODE_ENV !== 'production'
       ? wrapInNonRouteComponentContext(element, 'errorComponent')
