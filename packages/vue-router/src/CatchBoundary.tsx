@@ -34,15 +34,24 @@ export const VueErrorBoundary = Vue.defineComponent({
       typeof document === 'undefined')
         ? undefined
         : Vue.shallowRef<[unknown] | 0>(0)
-    // Siblings can both throw before Vue commits the fallback. Only errors
-    // from the rendered fallback should propagate past this boundary.
-    let rendered: [unknown] | 0 = 0
-    Vue.onErrorCaptured((err: unknown) => {
+    let fallback: Vue.VNode | undefined
+    Vue.onErrorCaptured((err: unknown, instance) => {
       if (isPromise(err)) {
         return false
       }
-      if (rendered) {
-        return true
+      // Vue can still report errors from the old children while patching
+      // the fallback. Only the fallback's own failures should bubble.
+      if (fallback) {
+        if (!instance) {
+          return true
+        }
+        let source: Vue.ComponentInternalInstance | null = instance.$
+        while (source) {
+          if (source === fallback.component) {
+            return true
+          }
+          source = source.parent
+        }
       }
       try {
         props.onError?.(err)
@@ -53,7 +62,7 @@ export const VueErrorBoundary = Vue.defineComponent({
         }
         throw cause
       }
-      if (captured) {
+      if (captured && !fallback) {
         captured.value = [err]
       }
       return false
@@ -68,24 +77,26 @@ export const VueErrorBoundary = Vue.defineComponent({
     Vue.watch(() => props.resetKey, reset)
 
     return () => {
-      rendered = captured.value
-      if (!rendered) {
+      if (!captured.value) {
+        fallback = undefined
         return renderChildren()
       }
 
       const errorComponent = props.errorComponent ?? ErrorComponent
       const errorProps = {
-        error: rendered[0],
+        error: captured.value[0],
         reset,
       }
 
-      return process.env.NODE_ENV !== 'production'
-        ? renderInNonRouteComponentContext(
-            errorComponent,
-            errorProps,
-            'errorComponent',
-          )
-        : Vue.h(errorComponent, errorProps)
+      fallback =
+        process.env.NODE_ENV !== 'production'
+          ? renderInNonRouteComponentContext(
+              errorComponent,
+              errorProps,
+              'errorComponent',
+            )
+          : Vue.h(errorComponent, errorProps)
+      return fallback
     }
   },
 })

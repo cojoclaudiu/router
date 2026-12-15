@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/vue'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, onBeforeUnmount, onUnmounted, ref } from 'vue'
 import { createControlledPromise } from '@tanstack/router-core'
 
 import {
@@ -378,6 +378,42 @@ test('two sibling throws before the fallback renders stay in the same boundary',
   render(<RouterProvider router={router} />)
   expect(await screen.findByText('Error: error thrown')).toBeInTheDocument()
 })
+
+test.each(['beforeUnmount', 'unmounted'] as const)(
+  'keeps outgoing child errors in the inner boundary during %s',
+  async (hook) => {
+    const onTeardown = hook === 'beforeUnmount' ? onBeforeUnmount : onUnmounted
+    const fail = ref(false)
+    const onCatch = vi.fn()
+    const Child = defineComponent(() => {
+      onTeardown(() => {
+        throw new Error('teardown')
+      })
+      return () => {
+        if (fail.value) {
+          throw new Error('render')
+        }
+        return <p>Ready</p>
+      }
+    })
+    const App = defineComponent(() => () => (
+      <CatchBoundary getResetKey={() => 0} errorComponent={() => <p>Outer</p>}>
+        <CatchBoundary
+          getResetKey={() => 0}
+          onCatch={onCatch}
+          errorComponent={() => <p>Inner</p>}
+        >
+          <Child />
+        </CatchBoundary>
+      </CatchBoundary>
+    ))
+    render(<App />)
+    await screen.findByText('Ready')
+    fail.value = true
+    expect(await screen.findByText('Inner')).toBeInTheDocument()
+    expect(onCatch).toHaveBeenLastCalledWith(new Error('teardown'))
+  },
+)
 
 test('CatchBoundary catches a direct slot throw and forwards fallback errors', async () => {
   const onCatch = vi.fn()

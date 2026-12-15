@@ -1,4 +1,4 @@
-import { defineComponent, h, onBeforeUnmount } from 'vue'
+import { defineComponent, h, onBeforeUnmount, onUnmounted } from 'vue'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/vue'
 import { createControlledPromise } from '@tanstack/router-core'
@@ -398,36 +398,64 @@ test('a custom CatchNotFound around Outlet takes precedence and resets on naviga
   expect(onCatch).toHaveBeenCalledOnce()
 })
 
-test('a departing route cannot replace the next outlet with its 404', async () => {
-  const root = createRootRoute({
-    notFoundComponent: () => <p>Missing</p>,
-  })
-  const index = createRoute({
-    getParentRoute: () => root,
-    path: '/',
-    component: defineComponent({
-      setup() {
-        onBeforeUnmount(() => {
-          throw notFound()
-        })
-        return () => <p>Leaving</p>
+test.each([
+  ['route', 'beforeUnmount', false],
+  ['custom', 'beforeUnmount', false],
+  ['custom', 'unmounted', true],
+] as const)(
+  'a departing 404 cannot replace the destination (%s boundary, %s, destination throws: %s)',
+  async (boundary, hook, missing) => {
+    const onTeardown = hook === 'beforeUnmount' ? onBeforeUnmount : onUnmounted
+    const onCatch = vi.fn()
+    const root = createRootRoute({
+      component:
+        boundary === 'custom'
+          ? () => (
+              <CatchNotFound
+                onCatch={onCatch}
+                fallback={(error) => <p>{String(error.data)}</p>}
+              >
+                <Outlet />
+              </CatchNotFound>
+            )
+          : Outlet,
+      notFoundComponent: () => <p>Missing</p>,
+    })
+    const index = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: defineComponent({
+        setup() {
+          onTeardown(() => {
+            throw notFound({ data: 'Departing' })
+          })
+          return () => <p>Leaving</p>
+        },
+      }),
+    })
+    const next = createRoute({
+      getParentRoute: () => root,
+      path: 'next',
+      component: () => {
+        if (missing) {
+          throw notFound({ data: 'Destination' })
+        }
+        return <p>Next</p>
       },
-    }),
-  })
-  const next = createRoute({
-    getParentRoute: () => root,
-    path: 'next',
-    component: () => <p>Next</p>,
-  })
-  const router = createRouter({
-    routeTree: root.addChildren([index, next]),
-    history,
-  })
-  render(<RouterProvider router={router} />)
-  await screen.findByText('Leaving')
-  await router.navigate({ to: '/next' })
-  expect(await screen.findByText('Next')).toBeInTheDocument()
-})
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([index, next]),
+      history,
+    })
+    render(<RouterProvider router={router} />)
+    await screen.findByText('Leaving')
+    await router.navigate({ to: '/next' })
+    expect(
+      await screen.findByText(missing ? 'Destination' : 'Next'),
+    ).toBeInTheDocument()
+    expect(onCatch).toHaveBeenCalledTimes(missing ? 1 : 0)
+  },
+)
 
 test('CatchNotFound catches throws directly in the default slot', async () => {
   const root = createRootRoute({

@@ -158,7 +158,10 @@ export const Match = Vue.defineComponent({
           (rootChild ||
             (Shell &&
               errorComponent &&
-              _getBoundaryError(router, match)?.ssr === true))
+              (match.status === 'error'
+                ? match
+                : _getBoundaryError(router, match)
+              )?.ssr === true))
         ) {
           const script = getScrollRestorationScriptForRouter(router)
           if (script) {
@@ -275,6 +278,12 @@ function renderComponent(
   )
 }
 
+function retireOutletChild(child: VNode) {
+  // A user boundary around Outlet outlives this child. Stop teardown 404s at
+  // the departing match, without intercepting errors from its replacement.
+  Vue.onErrorCaptured((err) => !isNotFound(err), child.component)
+}
+
 export const Outlet = Vue.defineComponent({
   name: 'Outlet',
   setup() {
@@ -327,6 +336,13 @@ export const Outlet = Vue.defineComponent({
       const child = childRouteId.value
       if (!child) {
         return null
+      }
+      if (custom) {
+        return Vue.h(Match, {
+          routeId: child,
+          key: child,
+          onVnodeBeforeUnmount: retireOutletChild,
+        })
       }
       const content = Vue.h(Match, { routeId: child, key: child })
       return parent

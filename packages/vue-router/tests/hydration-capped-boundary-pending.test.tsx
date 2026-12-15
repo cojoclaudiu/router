@@ -37,12 +37,13 @@ describe('hydrating a server-capped boundary lane', () => {
   test.each([
     ['ancestor', true, 'Ancestor: Error: failed'],
     ['root', true, 'Root'],
+    ['root-loader', true, 'Root'],
     ['default', false, 'Default'],
     ['global', true, ''],
     ['notFound', false, 'Missing'],
     ['data-only', true, 'Pending'],
   ] as const)(
-    'hydrates the correct fallback for a child failure (%s) without a mismatch',
+    'hydrates the correct fallback for a route failure (%s) without a mismatch',
     async (owner, restore, expected) => {
       const makeRouter = (isServer: boolean) => {
         const root = createRootRoute({
@@ -51,7 +52,16 @@ describe('hydrating a server-capped boundary lane', () => {
               () =>
                 Vue.h('main', [...slots.default!(), Vue.h('footer', 'End')]),
           ),
-          errorComponent: owner === 'root' ? () => <p>Root</p> : undefined,
+          loader:
+            owner === 'root-loader'
+              ? () => {
+                  throw new Error('root failed')
+                }
+              : undefined,
+          errorComponent:
+            owner === 'root' || owner === 'root-loader'
+              ? () => <p>Root</p>
+              : undefined,
           notFoundComponent: () => <p>Root 404</p>,
         })
         const parent = createRoute({
@@ -78,9 +88,12 @@ describe('hydrating a server-capped boundary lane', () => {
           ssr: owner === 'data-only' ? 'data-only' : true,
           pendingComponent: () => <p>Pending</p>,
           errorComponent: owner === 'ancestor' ? false : undefined,
-          loader: () => {
-            throw owner === 'notFound' ? notFound() : new Error('failed')
-          },
+          loader:
+            owner === 'root-loader'
+              ? undefined
+              : () => {
+                  throw owner === 'notFound' ? notFound() : new Error('failed')
+                },
           component: () => <p>Child</p>,
         })
         return createRouter({
@@ -104,7 +117,7 @@ describe('hydrating a server-capped boundary lane', () => {
       )
       expect(container.firstChild).toBe(container.querySelector('main'))
       expect(container.querySelector('section') !== null).toBe(
-        owner !== 'ancestor' && owner !== 'root',
+        owner !== 'ancestor' && owner !== 'root' && owner !== 'root-loader',
       )
       // The inline restoration script removes itself before Vue hydrates.
       expect(container.querySelectorAll('script')).toHaveLength(restore ? 1 : 0)
