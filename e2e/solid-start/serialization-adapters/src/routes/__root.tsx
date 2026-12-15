@@ -3,6 +3,7 @@ import {
   ClientOnly,
   HeadContent,
   Link,
+  Outlet,
   Scripts,
   createRootRoute,
   useRouterState,
@@ -10,6 +11,7 @@ import {
 import { TanStackRouterDevtools } from '@tanstack/solid-router-devtools'
 import { HydrationScript } from 'solid-js/web'
 import type { JSX } from 'solid-js'
+import { ErrorCard } from '~/ErrorCard'
 import appCss from '~/styles/app.css?url'
 
 export const Route = createRootRoute({
@@ -29,6 +31,17 @@ export const Route = createRootRoute({
     links: [{ rel: 'stylesheet', href: appCss }],
   }),
   shellComponent: RootDocument,
+  component: () => {
+    if (
+      import.meta.env.SSR &&
+      useRouterState({ select: (s) => s.location.searchStr })() ===
+        '?failure=render'
+    ) {
+      throw new Error('failed', { cause: 'render' })
+    }
+    return <Outlet />
+  },
+  errorComponent: ErrorCard,
   notFoundComponent: (e) => <div>404 - Not Found {JSON.stringify(e.data)}</div>,
 })
 

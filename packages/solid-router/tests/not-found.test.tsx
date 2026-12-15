@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { cleanup, render, screen } from '@solidjs/testing-library'
 
 import {
+  CatchNotFound,
   Link,
   Outlet,
   RouterProvider,
@@ -287,26 +288,57 @@ test('component-thrown bare notFound renders current route notFoundComponent', a
   expect(screen.queryByTestId('root-not-found')).not.toBeInTheDocument()
 })
 
-test('component-thrown bare notFound falls back to nearest ancestor notFoundComponent', async () => {
+test.each([
+  ['bare', 'parent', true],
+  ['parent', 'parent', false],
+  ['child', 'parent', true],
+  ['root', 'root', false],
+  ['explicit', 'explicit', true],
+] as const)('render notFound: %s target', async (target, owner, keepParent) => {
+  const missing = notFound({
+    routeId:
+      target === 'parent'
+        ? '/parent'
+        : target === 'child'
+          ? '/parent/child'
+          : target === 'root'
+            ? rootRouteId
+            : undefined,
+  })
   const rootRoute = createRootRoute({
-    component: () => <Outlet />,
-    notFoundComponent: () => <span data-testid="root-not-found">Root</span>,
+    component: () => (
+      <main>
+        Root layout
+        <Outlet />
+      </main>
+    ),
+    notFoundComponent: () => <span>root fallback</span>,
   })
 
   const parentRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/parent',
-    component: () => <Outlet />,
-    notFoundComponent: () => (
-      <span data-testid="parent-not-found">Parent not found</span>
+    component: () => (
+      <section>
+        Parent layout
+        {target === 'explicit' ? (
+          <CatchNotFound fallback={() => <span>explicit fallback</span>}>
+            <Outlet />
+          </CatchNotFound>
+        ) : (
+          <Outlet />
+        )}
+      </section>
     ),
+    notFoundComponent: () => <span>parent fallback</span>,
   })
 
   const childRoute = createRoute({
     getParentRoute: () => parentRoute,
     path: '/child',
+    errorComponent: () => 'Wrong boundary',
     component: () => {
-      throw notFound()
+      throw missing
     },
   })
 
@@ -319,8 +351,30 @@ test('component-thrown bare notFound falls back to nearest ancestor notFoundComp
   render(() => <RouterProvider router={router} />)
   await router.navigate({ to: '/parent/child' })
 
-  expect(await screen.findByTestId('parent-not-found')).toBeInTheDocument()
-  expect(screen.queryByTestId('root-not-found')).not.toBeInTheDocument()
+  expect(await screen.findByText(`${owner} fallback`)).toBeInTheDocument()
+  expect(screen.getByText('Root layout')).toBeInTheDocument()
+  expect(!!screen.queryByText('Parent layout')).toBe(keepParent)
+  if (target === 'bare') {
+    expect(missing.routeId).toBeUndefined()
+  }
+})
+
+test('a render miss without an explicit catch reaches error handling', async () => {
+  const root = createRootRoute()
+  const index = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => {
+      throw notFound()
+    },
+  })
+  const router = createRouter({
+    history,
+    routeTree: root.addChildren([index]),
+    defaultNotFoundComponent: () => 'Loader fallback',
+  })
+  render(() => <RouterProvider router={router} />)
+  expect(await screen.findByText('Something went wrong!')).toBeInTheDocument()
 })
 
 test('beforeLoad notFound with routeId targets parent notFoundComponent', async () => {

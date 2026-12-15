@@ -76,6 +76,31 @@ test.describe('SSR serialization adapters', () => {
   })
 })
 
+test.describe('SSR error boundaries', () => {
+  test.use({
+    whitelistErrors: [
+      'Failed to load resource: the server responded with a status of 500',
+    ],
+  })
+
+  for (const [path, expected] of [
+    ['stream?failure=own', 'failed:loader'],
+    ['nested?failure=custom', 'loader:42'],
+    ['nested?failure=dom', 'DOMException:TimeoutError'],
+    ['nested?failure=render', 'failed:render'],
+  ] as const) {
+    test(`hydrates the visible error control for ${path}`, async ({ page }) => {
+      const response = await page.goto(`/ssr/${path}`)
+      expect(response?.status()).toBe(500)
+      expect(await response!.text()).toContain(`data-error="${expected}"`)
+      await expect(page.getByTestId('error-ready')).toBeAttached()
+      const button = page.locator('button[data-error]')
+      await button.click()
+      await expect(button).toHaveText(expected)
+    })
+  }
+})
+
 test.describe('server functions serialization adapters', () => {
   test('custom error', async ({ page }) => {
     await page.goto('/server-function/custom-error')

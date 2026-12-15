@@ -1,9 +1,13 @@
 import { Await, createFileRoute } from '@tanstack/solid-router'
 import { Suspense } from 'solid-js'
+import { ErrorCard } from '~/ErrorCard'
 import { RenderData, makeData } from '~/data'
 
 export const Route = createFileRoute('/ssr/stream')({
-  loader: () => {
+  loader: ({ location }) => {
+    if (location.searchStr === '?failure=own') {
+      throw new Error('failed', { cause: 'loader' })
+    }
     const dataPromise = new Promise<ReturnType<typeof makeData>>((r) =>
       setTimeout(() => r(makeData()), 1000),
     )
@@ -13,7 +17,7 @@ export const Route = createFileRoute('/ssr/stream')({
     }
   },
 
-  errorComponent: (e) => <div>{e.error.message} </div>,
+  errorComponent: ErrorCard,
   component: RouteComponent,
 })
 

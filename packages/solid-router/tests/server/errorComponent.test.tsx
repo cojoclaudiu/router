@@ -1,11 +1,14 @@
-import { Suspense, onCleanup } from 'solid-js'
+import { ErrorBoundary, Suspense, onCleanup } from 'solid-js'
 import { describe, expect, it, vi } from 'vitest'
 import {
   Await,
+  Outlet,
   createRootRoute,
   createRoute,
   createRouter,
+  createSerializationAdapter,
   lazyRouteComponent,
+  notFound,
 } from '../../src'
 import {
   RouterServer,
@@ -13,7 +16,33 @@ import {
   renderRouterToStream,
   renderRouterToString,
 } from '../../src/ssr/server'
-import type { AnyRouter } from '@tanstack/router-core'
+import type {
+  AnyRoute,
+  AnyRouter,
+  AnySerializationAdapter,
+} from '@tanstack/router-core'
+
+async function render(
+  mode: 'string' | 'stream',
+  routeTree: AnyRoute,
+  options?: {
+    defaultErrorComponent?: () => string
+    serializationAdapters?: Array<AnySerializationAdapter>
+  },
+) {
+  const request = new Request('http://localhost/')
+  const handler = createRequestHandler({
+    request,
+    createRouter: () => createRouter({ ...options, routeTree, isServer: true }),
+  })
+  const response = await handler(({ router, responseHeaders }) => {
+    const children = () => <RouterServer router={router} />
+    return mode === 'stream'
+      ? renderRouterToStream({ request, router, responseHeaders, children })
+      : renderRouterToString({ router, responseHeaders, children })
+  })
+  return response.text()
+}
 
 function createLazyErrorComponent() {
   return lazyRouteComponent(
@@ -28,6 +57,137 @@ function createLazyErrorComponent() {
 }
 
 describe('errorComponent (server)', () => {
+  describe.each(['string', 'stream'] as const)('%s rendering', (mode) => {
+    it('respects a disabled default and preloads the catching ancestor', async () => {
+      const onCatch = vi.fn()
+      const root = createRootRoute({
+        errorComponent: createLazyErrorComponent(),
+        notFoundComponent: () => 'Wrong fallback',
+        onCatch,
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        errorComponent: false,
+        loader: () => {
+          throw new Error('failed')
+        },
+      })
+      const html = await render(mode, root.addChildren([child]), {
+        defaultErrorComponent: () => 'Wrong fallback',
+      })
+      expect(html).toContain('data-testid="error-component"')
+      expect(html).not.toContain('Wrong fallback')
+      expect(onCatch).not.toHaveBeenCalled()
+    })
+
+    it('passes the original loader error to a user boundary around the outlet', async () => {
+      const error = Object.assign(new TypeError('invalid post'), { retry() {} })
+      const caught = vi.fn((e: Error) => <span>{e.message}</span>)
+      const root = createRootRoute({
+        component: () => (
+          <ErrorBoundary fallback={caught}>
+            <Outlet />
+          </ErrorBoundary>
+        ),
+        errorComponent: () => 'Wrong fallback',
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        loader: () => {
+          throw error
+        },
+      })
+      const html = await render(mode, root.addChildren([child]))
+      expect(caught.mock.calls[0]?.[0]).toBe(error)
+      expect(html).toContain('invalid post')
+      expect(html).not.toContain('Wrong fallback')
+    })
+
+    it('keeps the root layout but not 404 headers in the hydration script', async () => {
+      const root = createRootRoute({
+        component: () => (
+          <main>
+            Root layout
+            <Outlet />
+          </main>
+        ),
+        notFoundComponent: ({ data }) => <span>{String(data)}</span>,
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        errorComponent: () => 'Wrong fallback',
+        component: () => {
+          throw notFound({
+            data: 'missing post',
+            headers: { 'x-private': 'secret-header' },
+          })
+        },
+      })
+      const html = await render(mode, root.addChildren([child]))
+      expect(html).toContain('Root layout')
+      expect(html).toContain('missing post')
+      expect(html).not.toContain('secret-header')
+    })
+
+    it('does not transport private render error fields or unsupported causes', async () => {
+      const cause = { code: 'private-cause', retry() {} }
+      const error = Object.assign(new Error('failed', { cause }), {
+        secret: 'private-field',
+      })
+      const root = createRootRoute({
+        component: () => {
+          throw error
+        },
+        errorComponent: (props) => (
+          <span>{props.error === error ? 'caught' : 'wrong'}</span>
+        ),
+      })
+      const html = await render(mode, root)
+      expect(html).toContain('caught')
+      expect(html).not.toContain('private-')
+      expect(html).not.toContain('errorComponent.test.tsx')
+    })
+  })
+
+  it('serializes an adapted loader error once without affecting later resource data', async () => {
+    class AppError extends Error {}
+    const error = new AppError('shared')
+    const toSerializable = vi.fn((value: AppError) => value.message)
+    const adapter = createSerializationAdapter({
+      key: 'app-error',
+      test: (value) => value instanceof AppError,
+      toSerializable,
+      fromSerializable: (message) => new AppError(message),
+    })
+    const options = { serializationAdapters: [adapter] }
+    const root = createRootRoute({ errorComponent: () => 'caught' })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      loader: () => {
+        throw error
+      },
+    })
+    expect(
+      await render('stream', root.addChildren([child]), options),
+    ).toContain('caught')
+    expect(toSerializable).toHaveBeenCalledOnce()
+    toSerializable.mockClear()
+
+    const next = createRootRoute({
+      component: () => (
+        <Await promise={Promise.resolve({ error })} fallback="Pending">
+          {(data) => <span>{data.error.message}</span>}
+        </Await>
+      ),
+    })
+    expect(await render('stream', next, options)).toContain('shared')
+    expect(toSerializable).toHaveBeenCalledWith(error)
+  })
+
   it('cleans up components and router state after a synchronous string-render error', async () => {
     vi.useFakeTimers()
     const consoleError = vi
