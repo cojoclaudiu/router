@@ -1,8 +1,11 @@
 import { ErrorBoundary, Suspense, onCleanup } from 'solid-js'
+import { renderToStringAsync } from 'solid-js/web'
 import { describe, expect, it, vi } from 'vitest'
 import {
   Await,
   Outlet,
+  RouterProvider,
+  createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
@@ -28,6 +31,7 @@ async function render(
   options?: {
     disableGlobalCatchBoundary?: boolean
     defaultErrorComponent?: () => string
+    defaultOnCatch?: (error: Error) => void
     serializationAdapters?: Array<AnySerializationAdapter>
   },
 ) {
@@ -58,7 +62,55 @@ function createLazyErrorComponent() {
 }
 
 describe('errorComponent (server)', () => {
+  it('does not report loader errors again during direct Solid SSR', async () => {
+    const onCatch = vi.fn()
+    const root = createRootRoute({
+      loader: () => {
+        throw new Error('loader failed')
+      },
+      errorComponent: ({ error }) => <p>{error.message}</p>,
+      onCatch,
+    })
+    const router = createRouter({
+      routeTree: root,
+      history: createMemoryHistory(),
+      isServer: true,
+    })
+    await router.load()
+    const html = await renderToStringAsync(() => (
+      <RouterProvider router={router} />
+    ))
+    expect(html).toContain('loader failed')
+    expect(onCatch).not.toHaveBeenCalled()
+  })
+
   describe.each(['string', 'stream'] as const)('%s rendering', (mode) => {
+    it('reports render errors to the catching route or the router default', async () => {
+      const failure = new Error('render failed')
+      const onCatch = vi.fn()
+      const defaultOnCatch = vi.fn()
+      const root = createRootRoute({
+        errorComponent: () => 'Root fallback',
+        onCatch,
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        component: () => {
+          throw failure
+        },
+      })
+      const tree = root.addChildren([child])
+      expect(await render(mode, tree, { defaultOnCatch })).toContain(
+        'Root fallback',
+      )
+      expect(onCatch).toHaveBeenCalledExactlyOnceWith(failure)
+      expect(defaultOnCatch).not.toHaveBeenCalled()
+      root.update({ onCatch: undefined })
+      await render(mode, tree, { defaultOnCatch })
+      expect(defaultOnCatch).toHaveBeenCalledExactlyOnceWith(failure)
+    })
+
     it('respects a disabled default and preloads the catching ancestor', async () => {
       const onCatch = vi.fn()
       const root = createRootRoute({

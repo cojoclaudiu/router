@@ -11,7 +11,7 @@ import {
   getNotFoundComponent,
   renderRouteNotFound,
 } from './renderRouteNotFound'
-import { throwLoaderError } from './ssrBoundaryErrors'
+import { isLoaderError, throwLoaderError } from './ssrBoundaryErrors'
 import { ScrollRestoration } from './scroll-restoration'
 import { ClientOnly } from './ClientOnly'
 import {
@@ -64,40 +64,50 @@ export const Match = (props: { routeId: string }) => {
   const errorComponent = (owner: AnyRoute) =>
     owner.options.errorComponent ?? router.options.defaultErrorComponent
 
-  const errorOwner = () => {
-    const configured = errorComponent(route)
-    if (configured || router.options.disableGlobalCatchBoundary) {
-      return configured
-    }
-    if (route.isRoot) {
-      return ErrorComponent
-    }
-    // Without a separate shell, the root component can own the document
-    // and <Scripts>. Keep the implicit SSR fallback inside that document.
-    const match = currentMatch()!
+  const ShellComponent =
+    route.isRoot && (route.options as RootRouteOptions).shellComponent
+
+  // A root component without a shell can own the document and <Scripts>.
+  // Only keep its implicit child fallback while retrying the same failure.
+  let serverErrorLocation: typeof router.history.location | undefined
+  if ((isServer ?? router.isServer) || Solid.sharedConfig.context) {
+    const failure = stores.terminal
     if (
-      ((isServer ?? router.isServer) || router.ssr) &&
-      match.status === 'error' &&
+      failure?.status === 'error' &&
+      failure.routeId === route.id &&
       !resolvedNoSsr() &&
-      !router.routesById[rootRouteId].options.shellComponent
+      !router.routeTree.options.shellComponent
     ) {
+      serverErrorLocation = router.history.location
       const ids = stores.ids.get()
-      for (let i = match.index - 1; i >= 0; i--) {
+      for (let i = failure.index; i >= 0; i--) {
         if (errorComponent(router.routesById[ids[i]!])) {
-          return
+          serverErrorLocation = undefined
+          break
         }
       }
-      return ErrorComponent
     }
-    return undefined
   }
+  const implicitError = () =>
+    !router.options.disableGlobalCatchBoundary &&
+    (ShellComponent || serverErrorLocation)
 
   const boundary = () => {
-    // Keep the boundary mounted when lazy options change its handler.
-    currentMatch()
+    // A fetching clone still displays the previous error. Only a published
+    // replacement can transfer ownership to another history entry.
+    const match = currentMatch()!
+    if (
+      serverErrorLocation &&
+      ((match === stores.terminal &&
+        router.history.location !== serverErrorLocation) ||
+        (match.status !== 'pending' && match.status !== 'error'))
+    ) {
+      serverErrorLocation = undefined
+    }
     return getNotFoundComponent(router, route) ||
       (parent && getNotFoundComponent(router, parent)) ||
-      errorOwner()
+      errorComponent(route) ||
+      implicitError()
       ? CatchBoundary
       : SafeFragment
   }
@@ -128,7 +138,7 @@ export const Match = (props: { routeId: string }) => {
           </nearestMatchContext.Provider>
         )
       }
-      if (!route.isRoot || !errorOwner()) {
+      if (!route.isRoot || (!errorComponent(route) && !implicitError())) {
         throw error
       }
     }
@@ -149,9 +159,6 @@ export const Match = (props: { routeId: string }) => {
       />
     )
   }
-
-  const ShellComponent =
-    route.isRoot && (route.options as RootRouteOptions).shellComponent
 
   const contentKey = () => {
     const match = currentMatch()!
@@ -184,7 +191,7 @@ export const Match = (props: { routeId: string }) => {
             return renderRouteNotFound(router, route, match.error)
           case 'error':
             if (isServer ?? router.isServer) {
-              throwLoaderError(router, match.error)
+              throwLoaderError(match)
             }
             throw match.error
           case 'success': {
@@ -223,19 +230,25 @@ export const Match = (props: { routeId: string }) => {
                 : matches
             }}
             onCatch={(error: Error) => {
-              if (!getNotFound(error)) {
-                if (!errorOwner()) {
+              if (getNotFound(error)) {
+                return
+              }
+              if (!errorComponent(route)) {
+                if (!implicitError()) {
                   throw error
                 }
-                if (!(isServer ?? router.isServer)) {
-                  if (process.env.NODE_ENV !== 'production') {
-                    console.warn(`Warning: Error in route match: ${route.id}`)
-                  }
-                  ;(route.options.onCatch ?? router.options.defaultOnCatch)?.(
-                    error,
-                  )
-                }
+                return
               }
+              if (
+                (isServer ?? router.isServer) &&
+                isLoaderError(router, error)
+              ) {
+                return
+              }
+              if (process.env.NODE_ENV !== 'production') {
+                console.warn(`Warning: Error in route match: ${route.id}`)
+              }
+              ;(route.options.onCatch ?? router.options.defaultOnCatch)?.(error)
             }}
             errorComponent={fallback}
           >

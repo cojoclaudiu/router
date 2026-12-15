@@ -52,6 +52,21 @@ afterEach(() => {
 })
 
 describe('disableGlobalCatchBoundary option', () => {
+  test('the global fallback does not report an error to a disabled root boundary', async () => {
+    const onCatch = vi.fn()
+    const root = createRootRoute({ errorComponent: false, onCatch })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: ThrowingComponent,
+    })
+    const router = createRouter({ routeTree: root.addChildren([child]) })
+    render(() => <RouterProvider router={router} />)
+
+    expect(await screen.findByText('Something went wrong!')).toBeInTheDocument()
+    expect(onCatch).not.toHaveBeenCalled()
+  })
+
   test('catches errors in global boundary when disableGlobalCatchBoundary is false', async () => {
     const router = createTestRouter(false)
 

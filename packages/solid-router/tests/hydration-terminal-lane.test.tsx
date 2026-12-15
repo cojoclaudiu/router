@@ -1,11 +1,14 @@
 import { cleanup, render, screen } from '@solidjs/testing-library'
+import { ErrorBoundary } from 'solid-js'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { hydrate } from '@tanstack/router-core/ssr/client'
 import { dehydrateSsrMatchId } from '../../router-core/src/ssr/ssr-match-id'
 import {
+  Outlet,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
 } from '../src'
 import type { AnyRouteMatch } from '@tanstack/router-core'
@@ -49,6 +52,39 @@ afterEach(() => {
 })
 
 describe('hydration terminal lane', () => {
+  test('later loader failures reach the application boundary around the outlet', async () => {
+    const root = createRootRoute({
+      component: () => (
+        <ErrorBoundary fallback={(error) => <p>App: {error.message}</p>}>
+          <Outlet />
+        </ErrorBoundary>
+      ),
+    })
+    const child = createRoute({
+      getParentRoute: () => root,
+      path: '/child',
+      loader: () => {
+        throw new Error('child failed')
+      },
+    })
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+      routeTree: root.addChildren([child]),
+    })
+    bootstrap(
+      router.matchRoutes(router.latestLocation).map((match) => ({
+        match,
+        status: 'success',
+        ssr: true,
+      })),
+    )
+    await hydrate(router)
+    render(() => <RouterProvider router={router} />)
+
+    await router.navigate({ to: '/child' })
+    expect(await screen.findByText('App: child failed')).toBeInTheDocument()
+  })
+
   test('keeps a hydrated pending fallback through its minimum before a terminal result', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(0)
