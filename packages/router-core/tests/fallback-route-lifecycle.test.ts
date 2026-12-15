@@ -6,7 +6,7 @@ import { createTestRouter, loadServerResponse } from './routerTestUtils'
 test('an explicitly targeted not-found owner remains lifecycle-active', async () => {
   const onEnter = vi.fn()
   const rootRoute = new BaseRootRoute({
-    beforeLoad: () => {
+    loader: () => {
       throw notFound({ routeId: '/child' })
     },
   })

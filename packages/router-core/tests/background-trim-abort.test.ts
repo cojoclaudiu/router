@@ -4,6 +4,7 @@ import {
   BaseRootRoute,
   BaseRoute,
   createControlledPromise,
+  isNotFoundMatch,
   notFound,
 } from '../src'
 import { createTestRouter } from './routerTestUtils'
@@ -130,8 +131,9 @@ test('a background boundary keeps the matched branch and its lifecycle stable', 
 
 test('a background notFound stays private until its parent boundary is ready', async () => {
   const boundaryReady = createControlledPromise<void>()
+  const preload = vi.fn(() => boundaryReady)
   const ParentNotFound = Object.assign(() => null, {
-    preload: () => boundaryReady,
+    preload,
   })
   let childLoads = 0
 
@@ -160,13 +162,9 @@ test('a background notFound stays private until its parent boundary is ready', a
   await router.invalidate({
     filter: (match) => match.routeId === childRoute.id,
   })
-  await vi.waitFor(() => expect(childLoads).toBe(2))
-
-  expect(router.state.matches.map((match) => match.status)).toEqual([
-    'success',
-    'success',
-    'success',
-  ])
+  await vi.waitFor(() => expect(preload).toHaveBeenCalledOnce())
+  expect(router.state.matches.some(isNotFoundMatch)).toBe(false)
+  expect(router.state.matches[1]?.error).toBeUndefined()
 
   boundaryReady.resolve()
   await vi.waitFor(() => {
@@ -182,6 +180,46 @@ test('a background notFound stays private until its parent boundary is ready', a
     expect(router.state.matches[2]?.status).toBe('success')
   })
 })
+
+test.each([undefined, '/layout'] as const)(
+  'a background refresh keeps the foreground fallback targeting %s',
+  async (target) => {
+    const refresh = createControlledPromise<string>()
+    const root = new BaseRootRoute({})
+    const layout = new BaseRoute({
+      getParentRoute: () => root,
+      path: 'layout',
+      loader: ({ location }) =>
+        location.pathname === '/layout/a' ? 'initial' : refresh,
+      shouldReload: true,
+      notFoundComponent: () => null,
+    })
+    const child = new BaseRoute({
+      getParentRoute: () => layout,
+      path: '$id',
+      loader: ({ params }) => {
+        throw notFound({
+          routeId: params.id === 'b' ? target : undefined,
+          data: params.id,
+        })
+      },
+    })
+    const router = createTestRouter({
+      routeTree: root.addChildren([layout.addChildren([child])]),
+      history: createMemoryHistory({ initialEntries: ['/layout/a'] }),
+    })
+    await router.load()
+    await router.navigate({ to: '/layout/$id', params: { id: 'b' } })
+    expect(router.state.matches[1]?.error).toMatchObject({ data: 'b' })
+    refresh.resolve('refreshed')
+    await expect.poll(() => router.state.matches[1]?.loaderData).toBe('refreshed')
+    expect(router.state.matches.find(isNotFoundMatch)).toMatchObject({
+      routeId: layout.id,
+      status: target ? 'notFound' : 'success',
+      error: { data: 'b' },
+    })
+  },
+)
 
 test('foreground supersession aborts every loader in a background batch', async () => {
   let parentLoads = 0

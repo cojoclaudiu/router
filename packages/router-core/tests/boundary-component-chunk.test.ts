@@ -286,14 +286,24 @@ describe('route boundary component preloads', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
-  test.each([false, true])(
-    'waits for the layout and its outlet fallback together (isServer=%s)',
-    async (isServer) => {
+  test.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'waits for the layout and its outlet fallback (isServer=%s, fallback throws=%s)',
+    async (isServer, throws) => {
       const layoutGate = createControlledPromise<void>()
       const fallbackGate = createControlledPromise<void>()
       pendingGates.push(layoutGate, fallbackGate)
       const layout = vi.fn(() => layoutGate)
-      const fallback = vi.fn(() => fallbackGate)
+      const fallback = vi.fn(() => {
+        if (throws) {
+          throw new Error('fallback preload failed')
+        }
+        return fallbackGate
+      })
       const root = new BaseRootRoute({})
       const parent = new BaseRoute({
         getParentRoute: () => root,
