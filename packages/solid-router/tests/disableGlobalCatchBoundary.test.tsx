@@ -26,11 +26,15 @@ function TestErrorBoundary(props: { children: JSX.Element }) {
   )
 }
 
-function createTestRouter(disableGlobalCatchBoundary: boolean) {
+function createTestRouter(
+  disableGlobalCatchBoundary: boolean,
+  loader?: () => never,
+) {
   const rootRoute = createRootRoute({})
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
+    loader,
     component: ThrowingComponent,
   })
 
@@ -58,20 +62,30 @@ describe('disableGlobalCatchBoundary option', () => {
     expect(errorElement).toBeInTheDocument()
   })
 
-  test('errors bubble up to external error boundary when disableGlobalCatchBoundary is true', async () => {
-    const router = createTestRouter(true)
+  test.each(['render', 'loader'])(
+    '%s errors reach external boundaries when disabled',
+    async (source) => {
+      const router = createTestRouter(
+        true,
+        source === 'loader'
+          ? () => {
+              throw new Error('Loader error')
+            }
+          : undefined,
+      )
 
-    // Wrap RouterProvider in an external error boundary
-    render(() => (
-      <TestErrorBoundary>
-        <RouterProvider router={router} />
-      </TestErrorBoundary>
-    ))
+      // Wrap RouterProvider in an external error boundary
+      render(() => (
+        <TestErrorBoundary>
+          <RouterProvider router={router} />
+        </TestErrorBoundary>
+      ))
 
-    // Error should bubble up and be caught by the external error boundary
-    const externalErrorElement = await screen.findByText(
-      'External Error Boundary Caught: Test error',
-    )
-    expect(externalErrorElement).toBeInTheDocument()
-  })
+      // Error should bubble up and be caught by the external error boundary
+      const externalErrorElement = await screen.findByText(
+        `External Error Boundary Caught: ${source === 'loader' ? 'Loader' : 'Test'} error`,
+      )
+      expect(externalErrorElement).toBeInTheDocument()
+    },
+  )
 })

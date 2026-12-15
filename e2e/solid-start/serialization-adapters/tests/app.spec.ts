@@ -84,19 +84,27 @@ test.describe('SSR error boundaries', () => {
   })
 
   for (const [path, expected] of [
-    ['stream?failure=own', 'failed:loader'],
+    ['stream?failure=own', 'Error:failed'],
+    ['stream?failure=string', 'Error:unavailable'],
     ['nested?failure=custom', 'loader:42'],
+    ['nested?failure=native', 'loader:42'],
     ['nested?failure=dom', 'DOMException:TimeoutError'],
-    ['nested?failure=render', 'failed:render'],
+    ['nested?failure=render', 'TypeError:failed'],
   ] as const) {
     test(`hydrates the visible error control for ${path}`, async ({ page }) => {
       const response = await page.goto(`/ssr/${path}`)
       expect(response?.status()).toBe(500)
-      expect(await response!.text()).toContain(`data-error="${expected}"`)
+      const html = await response!.text()
+      expect(html).toContain(`data-error="${expected}"`)
+      expect(html).not.toMatch(/private-(loader|render)-cause/)
       await expect(page.getByTestId('error-ready')).toBeAttached()
       const button = page.locator('button[data-error]')
       await button.click()
       await expect(button).toHaveText(expected)
+      if (path.startsWith('stream')) {
+        await page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await expect(page.getByTestId('stream-heading')).toBeVisible()
+      }
     })
   }
 })

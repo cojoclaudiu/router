@@ -1,6 +1,13 @@
 import { DefaultGlobalNotFound } from './not-found'
 import { renderInNonRouteComponentContext } from './nonRouteComponentContext'
-import type { AnyRoute, AnyRouter } from '@tanstack/router-core'
+import type { AnyRoute, AnyRouter, NotFoundError } from '@tanstack/router-core'
+
+export function getNotFoundComponent(router: AnyRouter, route: AnyRoute) {
+  return (
+    route.options.notFoundComponent ??
+    (route.isRoot ? router.options.notFoundRoute?.options.component : undefined)
+  )
+}
 
 /**
  * Renders a not found component for a route when no matching route is found.
@@ -13,39 +20,24 @@ import type { AnyRoute, AnyRouter } from '@tanstack/router-core'
 export function renderRouteNotFound(
   router: AnyRouter,
   route: AnyRoute,
-  data: any,
+  data: unknown,
 ) {
-  if (process.env.NODE_ENV !== 'production') {
-    if (!route.options.notFoundComponent) {
-      if (router.options.defaultNotFoundComponent) {
-        const DefaultNotFoundComponent = router.options.defaultNotFoundComponent
-        return renderInNonRouteComponentContext(
-          () => <DefaultNotFoundComponent {...data} />,
-          'notFoundComponent',
-        )
-      }
-
+  const NotFound =
+    getNotFoundComponent(router, route) ??
+    router.options.defaultNotFoundComponent
+  if (!NotFound) {
+    if (process.env.NODE_ENV !== 'production') {
       console.warn(
         `Warning: A notFoundError was encountered on the route with ID "${route.id}", but a notFoundComponent option was not configured, nor was a router level defaultNotFoundComponent configured. Consider configuring at least one of these to avoid TanStack Router's overly generic defaultNotFoundComponent (<p>Not Found</p>)`,
       )
-
-      return <DefaultGlobalNotFound />
     }
-
-    const NotFoundComponent = route.options.notFoundComponent
-    return renderInNonRouteComponentContext(
-      () => <NotFoundComponent {...data} />,
-      'notFoundComponent',
-    )
-  }
-
-  if (!route.options.notFoundComponent) {
-    if (router.options.defaultNotFoundComponent) {
-      return <router.options.defaultNotFoundComponent {...data} />
-    }
-
     return <DefaultGlobalNotFound />
   }
 
-  return <route.options.notFoundComponent {...data} />
+  const render = () => (
+    <NotFound {...(data as NotFoundError)} isNotFound routeId={route.id} />
+  )
+  return process.env.NODE_ENV !== 'production'
+    ? renderInNonRouteComponentContext(render, 'notFoundComponent')
+    : render()
 }

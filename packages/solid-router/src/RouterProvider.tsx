@@ -1,4 +1,7 @@
+import * as Solid from 'solid-js'
+import { isServer } from '@tanstack/router-core/isServer'
 import { routerContext } from './routerContext'
+import { normalizeError } from './ssrBoundaryErrors'
 import { SafeFragment } from './SafeFragment'
 import { Matches } from './Matches'
 import type {
@@ -6,7 +9,6 @@ import type {
   RegisteredRouter,
   RouterOptions,
 } from '@tanstack/router-core'
-import type * as Solid from 'solid-js'
 
 export function RouterContextProvider<
   TRouter extends AnyRouter = RegisteredRouter,
@@ -29,6 +31,33 @@ export function RouterContextProvider<
   })
 
   const OptionalWrapper = router.options.Wrap || SafeFragment
+
+  // Install before Wrap, which may itself be a native error boundary. Solid
+  // flushes mount effects only after lazy components finish hydrating.
+  if (
+    !(isServer ?? router.isServer) &&
+    Solid.sharedConfig.context &&
+    router.stores.terminal?.status === 'error'
+  ) {
+    const load = Solid.sharedConfig.load!
+    const resolve = (key: string) => {
+      const value = load(key)
+      const failure = router.stores.terminal
+      return typeof value === 'symbol' &&
+        failure?.status === 'error' &&
+        value.description === failure.id
+        ? normalizeError(failure.error)
+        : value
+    }
+    const restore = () => {
+      if (Solid.sharedConfig.load === resolve) {
+        Solid.sharedConfig.load = load
+      }
+    }
+    Solid.sharedConfig.load = resolve
+    Solid.onMount(restore)
+    Solid.onCleanup(restore)
+  }
 
   return (
     <OptionalWrapper>

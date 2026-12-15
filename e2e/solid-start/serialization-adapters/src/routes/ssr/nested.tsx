@@ -10,6 +10,7 @@ export const Route = createFileRoute('/ssr/nested')({
     switch (location.searchStr) {
       case '?failure=render':
         throw new Error('failed')
+      case '?failure=native':
       case '?failure=custom':
         throw new CustomError('failed', { foo: 'loader', bar: 42n })
       case '?failure=dom':

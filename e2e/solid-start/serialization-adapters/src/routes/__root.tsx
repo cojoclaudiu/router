@@ -9,6 +9,7 @@ import {
   useRouterState,
 } from '@tanstack/solid-router'
 import { TanStackRouterDevtools } from '@tanstack/solid-router-devtools'
+import { ErrorBoundary } from 'solid-js'
 import { HydrationScript } from 'solid-js/web'
 import type { JSX } from 'solid-js'
 import { ErrorCard } from '~/ErrorCard'
@@ -32,12 +33,18 @@ export const Route = createRootRoute({
   }),
   shellComponent: RootDocument,
   component: () => {
-    if (
-      import.meta.env.SSR &&
-      useRouterState({ select: (s) => s.location.searchStr })() ===
-        '?failure=render'
-    ) {
-      throw new Error('failed', { cause: 'render' })
+    const search = useRouterState({ select: (s) => s.location.searchStr })()
+    if (import.meta.env.SSR && search === '?failure=render') {
+      throw new TypeError('failed', { cause: 'private-render-cause' })
+    }
+    if (search === '?failure=native') {
+      return (
+        <ErrorBoundary
+          fallback={(error, reset) => <ErrorCard error={error} reset={reset} />}
+        >
+          <Outlet />
+        </ErrorBoundary>
+      )
     }
     return <Outlet />
   },

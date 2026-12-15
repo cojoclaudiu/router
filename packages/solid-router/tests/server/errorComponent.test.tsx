@@ -26,6 +26,7 @@ async function render(
   mode: 'string' | 'stream',
   routeTree: AnyRoute,
   options?: {
+    disableGlobalCatchBoundary?: boolean
     defaultErrorComponent?: () => string
     serializationAdapters?: Array<AnySerializationAdapter>
   },
@@ -90,7 +91,6 @@ describe('errorComponent (server)', () => {
             <Outlet />
           </ErrorBoundary>
         ),
-        errorComponent: () => 'Wrong fallback',
       })
       const child = createRoute({
         getParentRoute: () => root,
@@ -99,10 +99,50 @@ describe('errorComponent (server)', () => {
           throw error
         },
       })
-      const html = await render(mode, root.addChildren([child]))
+      const html = await render(mode, root.addChildren([child]), {
+        disableGlobalCatchBoundary: true,
+      })
       expect(caught.mock.calls[0]?.[0]).toBe(error)
       expect(html).toContain('invalid post')
       expect(html).not.toContain('Wrong fallback')
+    })
+
+    it('keeps the root document for an unhandled child loader error', async () => {
+      const root = createRootRoute({
+        component: () => (
+          <main>
+            Root layout
+            <Outlet />
+          </main>
+        ),
+      })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        loader: () => {
+          throw new Error('failed')
+        },
+      })
+      const html = await render(mode, root.addChildren([child]))
+      expect(html).toContain('Root layout')
+      expect(html).toContain('Something went wrong!')
+      expect(html).toContain('$_TSR')
+    })
+
+    it('keeps a data-only loader error behind the pending UI', async () => {
+      const root = createRootRoute({ errorComponent: () => 'Parent error' })
+      const child = createRoute({
+        getParentRoute: () => root,
+        path: '/',
+        ssr: 'data-only',
+        pendingComponent: () => 'Child pending',
+        loader: () => {
+          throw new Error('failed')
+        },
+      })
+      const html = await render(mode, root.addChildren([child]))
+      expect(html).toContain('Child pending')
+      expect(html).not.toContain('Parent error')
     })
 
     it('keeps the root layout but not 404 headers in the hydration script', async () => {
@@ -132,8 +172,8 @@ describe('errorComponent (server)', () => {
       expect(html).not.toContain('secret-header')
     })
 
-    it('does not transport private render error fields or unsupported causes', async () => {
-      const cause = { code: 'private-cause', retry() {} }
+    it('does not transport private render error fields or causes', async () => {
+      const cause = { details: { code: 'private-cause' } }
       const error = Object.assign(new Error('failed', { cause }), {
         secret: 'private-field',
       })

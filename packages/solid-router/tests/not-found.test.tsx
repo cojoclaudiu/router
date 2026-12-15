@@ -330,20 +330,29 @@ test.each([
         )}
       </section>
     ),
-    notFoundComponent: () => <span>parent fallback</span>,
+    notFoundComponent: ({ routeId }) => (
+      <span data-owner={routeId}>parent fallback</span>
+    ),
   })
 
   const childRoute = createRoute({
     getParentRoute: () => parentRoute,
     path: '/child',
-    errorComponent: () => 'Wrong boundary',
+    errorComponent: target === 'bare' ? undefined : () => 'Wrong boundary',
     component: () => {
       throw missing
     },
   })
 
+  const sibling = createRoute({
+    getParentRoute: () => parentRoute,
+    path: '/sibling',
+    component: () => <span>Sibling</span>,
+  })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([parentRoute.addChildren([childRoute])]),
+    routeTree: rootRoute.addChildren([
+      parentRoute.addChildren([childRoute, sibling]),
+    ]),
     history,
     notFoundMode: 'fuzzy',
   })
@@ -351,16 +360,23 @@ test.each([
   render(() => <RouterProvider router={router} />)
   await router.navigate({ to: '/parent/child' })
 
-  expect(await screen.findByText(`${owner} fallback`)).toBeInTheDocument()
+  const fallback = await screen.findByText(`${owner} fallback`)
+  if (owner === 'parent') {
+    expect(fallback).toHaveAttribute('data-owner', parentRoute.id)
+  }
   expect(screen.getByText('Root layout')).toBeInTheDocument()
   expect(!!screen.queryByText('Parent layout')).toBe(keepParent)
   if (target === 'bare') {
     expect(missing.routeId).toBeUndefined()
   }
+  await router.navigate({ to: '/parent/sibling' })
+  expect(await screen.findByText('Sibling')).toBeInTheDocument()
 })
 
-test('a render miss without an explicit catch reaches error handling', async () => {
-  const root = createRootRoute()
+test('a render miss without an explicit catch reaches error handling inside the root shell', async () => {
+  const root = createRootRoute({
+    shellComponent: (props) => <main>Root shell{props.children}</main>,
+  })
   const index = createRoute({
     getParentRoute: () => root,
     path: '/',
@@ -375,6 +391,7 @@ test('a render miss without an explicit catch reaches error handling', async () 
   })
   render(() => <RouterProvider router={router} />)
   expect(await screen.findByText('Something went wrong!')).toBeInTheDocument()
+  expect(screen.getByText('Root shell')).toBeInTheDocument()
 })
 
 test('beforeLoad notFound with routeId targets parent notFoundComponent', async () => {

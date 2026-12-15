@@ -214,6 +214,41 @@ test('global catch boundary resets when a background child generation recovers',
   ).not.toBeInTheDocument()
 })
 
+test('retry at an ancestor follows only the failing loader through repeated failures', async () => {
+  let attempts = 0
+  const onCatch = vi.fn()
+  const parentLoader = vi.fn(() => 'parent')
+  const root = createRootRoute({
+    loader: parentLoader,
+    staleTime: Infinity,
+    onCatch,
+    errorComponent: ({ error, reset }) => (
+      <button onClick={reset}>{error.message}</button>
+    ),
+  })
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    loader: () => {
+      if (++attempts < 3) {
+        throw new Error(`Retry ${attempts}`)
+      }
+    },
+    component: () => <div>Recovered</div>,
+  })
+  const router = createRouter({ routeTree: root.addChildren([child]) })
+  render(() => <RouterProvider router={router} />)
+  const retry = await screen.findByText('Retry 1')
+  expect(router.state.matches.find((m) => m.status === 'error')?.routeId).toBe(
+    child.id,
+  )
+  fireEvent.click(retry)
+  fireEvent.click(await screen.findByText('Retry 2'))
+  expect(await screen.findByText('Recovered')).toBeInTheDocument()
+  expect(parentLoader).toHaveBeenCalledOnce()
+  expect(onCatch).toHaveBeenCalledTimes(2)
+})
+
 test('ancestor route errorComponent resets when a background child generation recovers', async () => {
   const refresh = createControlledPromise<number>()
   let loaderCalls = 0

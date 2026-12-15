@@ -231,6 +231,12 @@ If the root has no `notFoundComponent`, it can use the legacy `notFoundRoute` co
 
 React error boundaries don't catch render errors on the server, so throw from `beforeLoad` or `loader` when the server needs to return a 404.
 
+# Solid
+
+If a child throws `notFound()` during rendering, the catching layout stays mounted and its `<Outlet />` shows the fallback. Targeting a non-root route with `routeId` replaces that route's component. A `<CatchNotFound>` around the outlet takes precedence over the layout's fallback.
+
+Without an explicit `notFoundComponent` or `<CatchNotFound>`, a render-time throw reaches error handling. `defaultNotFoundComponent` applies to router-recorded misses. Throw from `beforeLoad` or `loader` when the server needs to return a 404.
+
 # Vue
 
 On the client, a child that throws `notFound()` during rendering keeps the catching parent's layout mounted and displays the fallback in its `<Outlet />`. Targeting a non-root parent with `routeId` normally replaces that parent's component. If the parent wraps its outlet in `<CatchNotFound>`, that boundary catches the render-time throw first and the parent stays mounted. A `notFound()` targeting the same parent in `beforeLoad` or `loader` still replaces it.

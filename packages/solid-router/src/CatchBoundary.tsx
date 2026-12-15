@@ -1,6 +1,9 @@
 import * as Solid from 'solid-js'
+import { isServer } from '@tanstack/router-core/isServer'
 import { Dynamic } from 'solid-js/web'
 import { renderInNonRouteComponentContext } from './nonRouteComponentContext'
+import { routerContext } from './routerContext'
+import { BoundaryError } from './ssrBoundaryErrors'
 import type { ErrorRouteComponent } from './route'
 
 export function CatchBoundary(
@@ -13,12 +16,25 @@ export function CatchBoundary(
 ) {
   return (
     <Solid.ErrorBoundary
-      fallback={(error, reset) => {
-        props.onCatch?.(error)
-
-        Solid.createEffect(
-          Solid.on(props.getResetKey, () => reset(), { defer: true }),
-        )
+      fallback={(caught, reset) => {
+        let error = caught
+        if (isServer ?? typeof window === 'undefined') {
+          if (caught instanceof BoundaryError) {
+            error = caught.original
+          }
+          props.onCatch?.(error)
+          // A forwarding boundary rethrows from onCatch before this point.
+          if (caught instanceof BoundaryError) {
+            caught.handled()
+          }
+        } else {
+          props.onCatch?.(error)
+          Solid.createEffect(
+            Solid.on(Solid.createMemo(props.getResetKey), () => reset(), {
+              defer: true,
+            }),
+          )
+        }
 
         // A lazy error component can suspend after the route enters its
         // error state. Keep that suspension here so it does not render the
@@ -51,7 +67,18 @@ export function CatchBoundary(
         )
       }}
     >
-      {props.children}
+      {(isServer ?? typeof window === 'undefined')
+        ? Solid.catchError(
+            () => props.children,
+            (error) => {
+              const router = Solid.useContext(routerContext)
+              if (!router?.serverSsr || error instanceof BoundaryError) {
+                throw error
+              }
+              throw new BoundaryError(error, router)
+            },
+          )
+        : props.children}
     </Solid.ErrorBoundary>
   )
 }
