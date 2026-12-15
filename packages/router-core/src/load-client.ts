@@ -216,7 +216,6 @@ type LoaderOutcome = NonRedirectOutcome | RedirectOutcome
 export type IndexedOutcome<T extends LoaderOutcome = LoaderOutcome> = [
   index: number,
   outcome: T,
-  boundary?: number,
   outlet?: boolean,
 ]
 
@@ -1026,24 +1025,20 @@ export async function getNotFoundBoundary(
       break
     }
   }
+  // Only a strict ancestor of both routes can keep its layout, except root.
   if (indexed) {
-    // Only a strict ancestor of both routes can keep its layout, except root.
-    indexed[3 /* outlet */] =
+    indexed[2 /* outlet */] =
       !boundary || (boundary < target && boundary < source)
   }
   return boundary
 }
 
 export function applyFailure(match: AnyRouteMatch, failure: IndexedOutcome) {
-  const outcome = failure[1 /* outcome */]
-  match._notFound = failure[3 /* outlet */] || undefined
-  if (outcome[0 /* kind */] === NOT_FOUND) {
-    match.status = match._notFound ? 'success' : 'notFound'
-    match.error = { ...outcome[1 /* error */], routeId: match.routeId }
-  } else {
-    match.status = 'error'
-    match.error = outcome[1 /* error */]
-  }
+  const [, [kind, cause], outlet] = failure
+  match._notFound = outlet || undefined
+  match.status = outlet ? 'success' : kind === NOT_FOUND ? 'notFound' : 'error'
+  match.error =
+    kind === NOT_FOUND ? { ...cause, routeId: match.routeId } : cause
   match.isFetching = false
 }
 
@@ -1195,85 +1190,78 @@ async function reduceLane(
 ): Promise<ReducedLane | ControlOutcome> {
   const matches = lane[1 /* matches */]
   let failure = await settlement
-  let redirectLimitExceeded = false
-  const boundaryOf = (found: IndexedOutcome, limit?: number) =>
-    found[1 /* outcome */][0 /* kind */] === NOT_FOUND
-      ? getNotFoundBoundary(router, matches, found, controller.signal, limit)
-      : found[0 /* index */]
-  let readinessEnd = plannedBoundary < 0 ? matches.length : plannedBoundary
-
-  if ((failure?.[1 /* outcome */][0 /* kind */] ?? 0) >= REDIRECTED) {
-    readinessEnd = 0
-  } else if (failure) {
-    // Only serial failures and path misses limit later targets. A parallel
-    // loader's provisional boundary says nothing about which guards ran.
-    const limit = failure[2 /* boundary */] ?? readinessEnd
-    readinessEnd = failure[2 /* boundary */] ??= await boundaryOf(
-      failure,
-      limit,
-    )
+  let boundary = plannedBoundary < 0 ? matches.length : plannedBoundary
+  if (failure) {
+    const signal = controller.signal
+    const limit = boundary
+    const [source, outcome, outlet] = failure
+    // Guards have already selected their boundary, unlike parallel loaders.
+    if (outcome[0 /* kind */] >= REDIRECTED) {
+      boundary = 0
+    } else if (outlet === undefined) {
+      boundary =
+        outcome[0 /* kind */] === NOT_FOUND
+          ? await getNotFoundBoundary(router, matches, failure, signal, limit)
+          : source
+    }
     for (const task of tasks) {
-      if (
-        task[0 /* index */] >=
-        readinessEnd + (failure[3 /* outlet */] ? 1 : 0)
-      ) {
+      const index = task[0 /* index */]
+      if (index >= boundary + (failure[2 /* outlet */] ? 1 : 0)) {
         break
       }
       // Presence means a loader previously succeeded, even with `undefined`.
-      if (
-        task[0 /* index */] === failure[0 /* index */] ||
-        'loaderData' in matches[task[0 /* index */]]!
-      ) {
+      if (index === failure[0 /* index */] || 'loaderData' in matches[index]!) {
         continue
       }
-      const outcome = await task[1 /* outcome */]
+      const result = await task[1 /* outcome */]
       if (
-        outcome[0 /* kind */] !== SUCCESS &&
-        outcome[0 /* kind */] < REDIRECTED
+        result[0 /* kind */] !== SUCCESS &&
+        result[0 /* kind */] < REDIRECTED
       ) {
-        failure = [task[0 /* index */], outcome]
-        readinessEnd = failure[2 /* boundary */] = await boundaryOf(
-          failure,
-          limit,
-        )
+        failure = [index, result]
+        boundary =
+          result[0 /* kind */] === NOT_FOUND
+            ? await getNotFoundBoundary(router, matches, failure, signal, limit)
+            : index
       }
     }
   }
 
   let layoutChunk: LoaderTask[2] | undefined
   for (const task of tasks) {
-    if (task[0 /* index */] >= readinessEnd) {
-      if (task[0 /* index */] === readinessEnd) {
+    const index = task[0 /* index */]
+    if (index >= boundary) {
+      if (index === boundary) {
         layoutChunk = task[2 /* chunkFailure */]
       }
       break
     }
-    const chunkFailure = await task[2 /* chunkFailure */]
-    if (!chunkFailure) {
-      continue
+    const chunk = await task[2 /* chunkFailure */]
+    if (chunk) {
+      failure = chunk
+      boundary =
+        chunk[1 /* outcome */][0 /* kind */] === NOT_FOUND
+          ? await getNotFoundBoundary(router, matches, chunk, controller.signal)
+          : index
+      break
     }
-    failure = chunkFailure
-    break
   }
 
-  if ((failure?.[1 /* outcome */][0 /* kind */] ?? 0) >= REDIRECTED) {
-    const outcome = failure![1 /* outcome */]
+  const control = failure?.[1 /* outcome */]
+  if (control && control[0 /* kind */] >= REDIRECTED) {
     if (
-      outcome[0 /* kind */] !== REDIRECTED ||
-      outcome[1 /* redirect */].options.reloadDocument ||
-      outcome[2 /* location */]
+      control[0 /* kind */] !== REDIRECTED ||
+      control[1 /* redirect */].options.reloadDocument ||
+      control[2 /* location */]
     ) {
       discardBackground(router, lane)
-      return outcome as ControlOutcome
+      return control as ControlOutcome
     }
-    redirectLimitExceeded = true
+    boundary = 0
     failure = [0, [ERROR, new Error('Too many redirects')]]
   }
 
-  const boundary = failure
-    ? (failure[2 /* boundary */] ?? (await boundaryOf(failure)))
-    : plannedBoundary
-  if (boundary >= 0) {
+  if (boundary < matches.length) {
     const match = matches[boundary]!
     if (failure) {
       applyFailure(match, failure)
@@ -1293,7 +1281,7 @@ async function reduceLane(
     }
     if (!failure) {
       match.status = 'success'
-    } else if (redirectLimitExceeded) {
+    } else if (control?.[0 /* kind */] === REDIRECTED) {
       controller.abort()
       await Promise.all([
         ...tasks.map((task) => task[1 /* outcome */]),
@@ -1435,21 +1423,18 @@ async function executeClientLane(
     )
     if (failure) {
       options[4 /* sync */] = true
-      end = failure[0 /* index */]
+      plannedBoundary = end = failure[0 /* index */]
       if (failure[1 /* outcome */][0 /* kind */] === NOT_FOUND) {
-        const boundary = await getNotFoundBoundary(
+        plannedBoundary = await getNotFoundBoundary(
           router,
           matches,
           failure,
           signal,
           end,
         )
-        failure[2 /* boundary */] = boundary
-        end = Math.min(end, boundary + 1)
+        end = Math.min(end, plannedBoundary + 1)
       } else if (failure[1 /* outcome */][0 /* kind */] >= REDIRECTED) {
         end = 0
-      } else {
-        failure[2 /* boundary */] = end
       }
       planSuccessfulLane()
     }

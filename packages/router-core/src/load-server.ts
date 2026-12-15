@@ -558,7 +558,7 @@ async function executeServerLane(
   if (lane.failure?.[1][0] === REDIRECTED) {
     loaderEnd = 0
   } else if (lane.failure?.[1][0] === NOT_FOUND) {
-    lane.failure[2] = await getNotFoundBoundary(
+    plannedBoundary = await getNotFoundBoundary(
       router,
       lane.matches,
       lane.failure,
@@ -566,7 +566,9 @@ async function executeServerLane(
       loaderEnd,
     )
     signal?.throwIfAborted()
-    loaderEnd = Math.min(loaderEnd, lane.failure[2] + 1)
+    loaderEnd = Math.min(loaderEnd, plannedBoundary + 1)
+  } else if (lane.failure) {
+    plannedBoundary = loaderEnd
   }
 
   const tasks: Array<LoaderTask> = []
@@ -624,17 +626,23 @@ async function executeServerLane(
   }
 
   let failure = lane.failure ?? loaderFailure
-  let readinessEnd: number
+  let boundary = plannedBoundary < 0 ? lane.matches.length : plannedBoundary
   if (failure) {
-    const limit = lane.failure
-      ? (lane.failure[2] ?? lane.failure[0])
-      : lane.end - 1
-    readinessEnd = failure[2] ??=
-      failure[1][0] === NOT_FOUND
-        ? await getNotFoundBoundary(router, lane.matches, failure, signal, limit)
-        : failure[0]
+    const limit = boundary
+    if (!lane.failure) {
+      boundary =
+        failure[1][0] === NOT_FOUND
+          ? await getNotFoundBoundary(
+              router,
+              lane.matches,
+              failure,
+              signal,
+              limit,
+            )
+          : failure[0]
+    }
     for (const task of tasks) {
-      if (task.index >= readinessEnd + (failure[3] ? 1 : 0)) {
+      if (task.index >= boundary + (failure[2] ? 1 : 0)) {
         break
       }
       // Only a successful preload can supply data here, even `undefined`.
@@ -644,7 +652,7 @@ async function executeServerLane(
       const outcome = await task.outcome
       if (outcome[0] === ERROR || outcome[0] === NOT_FOUND) {
         failure = [task.index, outcome]
-        readinessEnd = failure[2] =
+        boundary =
           outcome[0] === NOT_FOUND
             ? await getNotFoundBoundary(
                 router,
@@ -656,15 +664,8 @@ async function executeServerLane(
             : task.index
       }
     }
-  } else {
-    readinessEnd = plannedBoundary < 0 ? lane.matches.length : plannedBoundary
   }
-  const requiredFailure = await loadNormalChunks(
-    router,
-    lane,
-    readinessEnd,
-    signal,
-  )
+  const requiredFailure = await loadNormalChunks(router, lane, boundary, signal)
   signal?.throwIfAborted()
   if (requiredFailure) {
     if (requiredFailure[1][0] === REDIRECTED) {
@@ -672,16 +673,14 @@ async function executeServerLane(
       return { type: 'redirect', redirect: requiredFailure[1][1] }
     }
     failure = requiredFailure
+    boundary =
+      failure[1][0] === NOT_FOUND
+        ? await getNotFoundBoundary(router, lane.matches, failure, signal)
+        : failure[0]
   }
 
-  const boundary = failure
-    ? (failure[2] ??
-      (failure[1][0] === NOT_FOUND
-        ? await getNotFoundBoundary(router, lane.matches, failure, signal)
-        : failure[0]))
-    : plannedBoundary
   let status: 200 | 404 | 500 = 200
-  if (boundary >= 0) {
+  if (boundary < lane.matches.length) {
     const match = lane.matches[boundary]!
     if (failure) {
       applyFailure(match, failure)
