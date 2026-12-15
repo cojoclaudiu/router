@@ -3,6 +3,7 @@ import { createMemoryHistory } from '@tanstack/history'
 import {
   BaseRootRoute,
   BaseRoute,
+  createControlledPromise,
   isNotFound,
   isNotFoundMatch,
   notFound,
@@ -477,6 +478,44 @@ describe('hydration route chunks below a server boundary', () => {
       expect(router.state.matches[2]?.status).toBe('error')
     },
   )
+
+  test('a late lazy route cannot preload an error boundary after an earlier chunk failed', async () => {
+    const gate = createControlledPromise<void>()
+    const preload = vi.fn(() => Promise.resolve())
+    const router = await roundTrip((isServer) => {
+      const root = new BaseRootRoute({
+        component: Object.assign(() => null, {
+          preload: isServer
+            ? undefined
+            : () => Promise.reject(new Error('layout unavailable')),
+        }),
+        errorComponent: Object.assign(() => null, {
+          preload: isServer ? undefined : preload,
+        }),
+      })
+      const child = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'child',
+        loader: () => {
+          throw new Error('child failed')
+        },
+      }).lazy(async () => {
+        if (!isServer) {
+          await gate
+        }
+        return { options: { id: '/child' } }
+      })
+      return createTestRouter({
+        routeTree: root.addChildren([child]),
+        history: createMemoryHistory({ initialEntries: ['/child'] }),
+        isServer,
+      })
+    })
+    expect(router.state.resolvedLocation).toBeUndefined()
+    gate.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(preload).not.toHaveBeenCalled()
+  })
 
   test('hydrates an error boundary without requiring its normal component chunk', async () => {
     const serverError = new Error('server beforeLoad failed')
