@@ -405,11 +405,13 @@ test('a departing route cannot replace the next outlet with its 404', async () =
   const index = createRoute({
     getParentRoute: () => root,
     path: '/',
-    component: defineComponent(() => {
-      onBeforeUnmount(() => {
-        throw notFound()
-      })
-      return () => <p>Leaving</p>
+    component: defineComponent({
+      setup() {
+        onBeforeUnmount(() => {
+          throw notFound()
+        })
+        return () => <p>Leaving</p>
+      },
     }),
   })
   const next = createRoute({

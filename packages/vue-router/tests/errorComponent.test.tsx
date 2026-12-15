@@ -369,6 +369,16 @@ test.each([true, false])(
   },
 )
 
+test('two sibling throws before the fallback renders stay in the same boundary', async () => {
+  const root = createRootRoute({
+    component: () => h('div', [h(throwFn), h(throwFn)]),
+    errorComponent: MyErrorComponent,
+  })
+  const router = createRouter({ routeTree: root })
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('Error: error thrown')).toBeInTheDocument()
+})
+
 test('CatchBoundary catches a direct slot throw and forwards fallback errors', async () => {
   const onCatch = vi.fn()
   const error = new Error('direct slot')

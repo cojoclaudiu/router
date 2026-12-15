@@ -35,15 +35,15 @@ afterEach(async () => {
 
 describe('hydrating a server-capped boundary lane', () => {
   test.each([
-    ['ancestor', true],
-    ['root', true],
-    ['default', false],
-    ['global', true],
-    ['notFound', false],
-    ['data-only', true],
+    ['ancestor', true, 'Ancestor: Error: failed'],
+    ['root', true, 'Root'],
+    ['default', false, 'Default'],
+    ['global', true, ''],
+    ['notFound', false, 'Missing'],
+    ['data-only', true, 'Pending'],
   ] as const)(
     'hydrates the correct fallback for a child failure (%s) without a mismatch',
-    async (owner, restore) => {
+    async (owner, restore, expected) => {
       const makeRouter = (isServer: boolean) => {
         const root = createRootRoute({
           shellComponent: Vue.defineComponent(
@@ -109,14 +109,6 @@ describe('hydrating a server-capped boundary lane', () => {
       // The inline restoration script removes itself before Vue hydrates.
       expect(container.querySelectorAll('script')).toHaveLength(restore ? 1 : 0)
       container.querySelector('script')?.remove()
-      const expected = {
-        ancestor: 'Ancestor: Error: failed',
-        root: 'Root',
-        default: 'Default',
-        global: '',
-        notFound: 'Missing',
-        'data-only': 'Pending',
-      }[owner]
       expect(container.textContent).toBe(`${expected}End`)
       const original = container.querySelector('p')
       const client = makeRouter(false)
