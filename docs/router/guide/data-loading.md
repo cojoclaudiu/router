@@ -592,6 +592,10 @@ When a route fails to load, TanStack Router preloads the error component before 
 
 React renders that component in place during server rendering and hydration. For a failed `beforeLoad` or `loader`, `reset()` retries the failing match. For an error thrown while rendering, `reset()` retries the component.
 
+# Solid
+
+In Solid, `reset()` retries rendering but does not rerun a failed `beforeLoad` or `loader`. Use `router.invalidate()` to retry the route load.
+
 <!-- ::end:framework -->
 
 `ErrorComponentProps` defaults its `error` property to `unknown` in React and Vue, where you must narrow the value before accessing properties such as `message`. In Solid, it defaults to `Error`. `ErrorComponentProps<MyError>` can describe an error after you have narrowed it; it does not restrict what a route can throw. This applies to boundary components and `onCatch` callbacks, including `defaultOnCatch`; it does not change the `onError` callback.

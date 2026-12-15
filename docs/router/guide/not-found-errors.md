@@ -223,7 +223,9 @@ export const Route = createFileRoute('/posts/$postId')({
 
 # React
 
-On the client, a child that throws `notFound()` keeps the catching parent's layout mounted. An explicit `routeId` replaces that route's component unless it targets the root. Without a `notFoundComponent` or `CatchNotFound` boundary, the throw reaches error handling. `defaultNotFoundComponent` only applies to not-found state recorded by the router.
+On the client, a child that throws `notFound()` keeps the catching parent's layout mounted. Targeting a non-root layout with `routeId` normally replaces its component. If the layout wraps its `<Outlet />` in `<CatchNotFound>`, that boundary handles the throw first and the layout stays mounted, even when the child targets it.
+
+Without a `notFoundComponent` or `CatchNotFound` boundary, the throw reaches error handling. `defaultNotFoundComponent` only applies to not-found state recorded by the router.
 
 React error boundaries don't catch render errors on the server, so throw from `beforeLoad` or `loader` when the server needs to return a 404.
 

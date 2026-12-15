@@ -542,6 +542,29 @@ test.each(['unhandled', 'default', 'legacy'] as const)(
   },
 )
 
+test('the route error boundary catches a failing local not-found component', async () => {
+  const onCatch = vi.fn()
+  const root = createRootRoute()
+  const child = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => {
+      throw notFound()
+    },
+    notFoundComponent: () => {
+      throw new Error('Missing page failed')
+    },
+    errorComponent: ({ error }) => <p>Local: {String(error)}</p>,
+    onCatch,
+  })
+  const router = createRouter({ routeTree: root.addChildren([child]), history })
+  render(<RouterProvider router={router} />)
+  expect(
+    await screen.findByText('Local: Error: Missing page failed'),
+  ).toBeInTheDocument()
+  expect(onCatch).toHaveBeenCalledOnce()
+})
+
 test('component-thrown bare notFound renders current route notFoundComponent', async () => {
   const rootRoute = createRootRoute({
     component: () => <Outlet />,

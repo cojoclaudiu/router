@@ -131,19 +131,43 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
         getNotFoundComponent(router, route) ||
         (parent && getNotFoundComponent(router, parent))
       ) {
-        const notFound = (error: NotFoundError) => {
+        const boundary = (
+          children: React.ReactElement,
+          handleNotFound: (error: NotFoundError) => React.ReactNode,
+        ) => (
+          <CatchBoundary
+            getResetKey={() => match}
+            errorComponent={routeErrorComponent || undefined}
+            _notFound={handleNotFound}
+            onCatch={(error, info) => {
+              if (!isNotFound(error)) {
+                if (process.env.NODE_ENV !== 'production') {
+                  console.warn(`Warning: Error in route match: ${match.id}`)
+                }
+                routeOnCatch?.(error, info)
+              }
+            }}
+          >
+            {children}
+          </CatchBoundary>
+        )
+        content = boundary(content, (error) => {
           // The route or its options can be replaced after this match rendered.
           const target = error.routeId
           const current = router.routesById[routeId]
           const local = getNotFoundComponent(router, current)
           if (local && (!target || target === routeId)) {
-            return renderRouteNotFound(router, current, error, local)
+            const fallback = renderRouteNotFound(router, current, error, local)
+            // A boundary cannot catch its own fallback. Only the local
+            // not-found component belongs inside this route's error boundary.
+            return routeErrorComponent ? boundary(fallback, rethrow) : fallback
           }
           // A direct target replaces its layout, except at the root.
-          const outlet = parent && getNotFoundComponent(router, parent)
+          const owner = parent && router.routesById[parent.id]
+          const outlet = owner && getNotFoundComponent(router, owner)
           if (
             !outlet ||
-            (!parent.isRoot &&
+            (!owner.isRoot &&
               target &&
               (router.stores.byRoute.get(target)?.get()?.index ?? 0) <
                 match.index)
@@ -154,37 +178,20 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
           return (
             <catchNotFoundContext.Consumer>
               {(explicit) => {
-                if (explicit === parent.id) {
+                if (explicit === owner.id) {
                   throw error
                 }
                 return (
-                  <matchContext.Provider value={parent.id}>
+                  <matchContext.Provider value={owner.id}>
                     <React.Suspense fallback={null}>
-                      {renderRouteNotFound(router, parent, error, outlet)}
+                      {renderRouteNotFound(router, owner, error, outlet)}
                     </React.Suspense>
                   </matchContext.Provider>
                 )
               }}
             </catchNotFoundContext.Consumer>
           )
-        }
-        content = (
-          <CatchBoundary
-            getResetKey={() => match}
-            errorComponent={routeErrorComponent || undefined}
-            _notFound={notFound}
-            onCatch={(error, info) => {
-              if (!isNotFound(error)) {
-                if (process.env.NODE_ENV !== 'production') {
-                  console.warn(`Warning: Error in route match: ${match.id}`)
-                }
-                routeOnCatch?.(error, info)
-              }
-            }}
-          >
-            {content}
-          </CatchBoundary>
-        )
+        })
       }
     }
   }
@@ -221,6 +228,10 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
       {scrollRestoration}
     </matchContext.Provider>
   )
+}
+
+function rethrow(error: NotFoundError): never {
+  throw error
 }
 
 function MatchError({
