@@ -24,11 +24,7 @@ export class CatchBoundary extends React.Component<{
   ) {
     const resetKey = props.getResetKey()
 
-    if (state.error && state.resetKey !== resetKey) {
-      return { resetKey, error: 0 }
-    }
-
-    return { resetKey }
+    return state.resetKey === resetKey ? null : { resetKey, error: 0 }
   }
   static getDerivedStateFromError(error: unknown) {
     return { error: [error] }
@@ -40,30 +36,25 @@ export class CatchBoundary extends React.Component<{
     this.props.onCatch?.(error, errorInfo)
   }
   render() {
-    const error = this.state.error
-    if (error) {
-      if (this.props._notFound) {
-        if (isNotFound(error[0])) {
-          return this.props._notFound(error[0])
-        }
-        if (!this.props.errorComponent) {
-          throw error[0]
-        }
-      }
-      const element = React.createElement(
-        this.props.errorComponent ?? ErrorComponent,
-        {
-          error: error[0],
-          reset: this.reset,
-        },
-      )
-
-      return process.env.NODE_ENV !== 'production'
-        ? wrapInNonRouteComponentContext(element, 'errorComponent')
-        : element
+    const caught = this.state.error
+    if (!caught) {
+      return this.props.children
     }
-
-    return this.props.children
+    const error = caught[0]
+    const { _notFound, errorComponent } = this.props
+    if (_notFound) {
+      if (isNotFound(error)) {
+        return _notFound(error)
+      }
+      if (!errorComponent) {
+        throw error
+      }
+    }
+    const Component = errorComponent ?? ErrorComponent
+    const element = <Component error={error} reset={this.reset} />
+    return process.env.NODE_ENV !== 'production'
+      ? wrapInNonRouteComponentContext(element, 'errorComponent')
+      : element
   }
 }
 

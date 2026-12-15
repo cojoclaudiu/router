@@ -451,15 +451,16 @@ test.each([true, false])(
   async (configured) => {
     const onCatch = vi.fn()
     const pending = createControlledPromise<void>()
+    function Fallback() {
+      const match = useMatch({ strict: false })
+      return <p>Custom fallback for {match.routeId}</p>
+    }
     const root = createRootRoute({
       beforeLoad: ({ location }) =>
         location.pathname === '/next' ? pending : undefined,
       notFoundComponent: configured ? () => <p>Layout fallback</p> : undefined,
       component: () => (
-        <CatchNotFound
-          fallback={() => <p>Custom fallback</p>}
-          onCatch={onCatch}
-        >
+        <CatchNotFound fallback={Fallback} onCatch={onCatch}>
           <Outlet />
         </CatchNotFound>
       ),
@@ -481,7 +482,9 @@ test.each([true, false])(
       history,
     })
     render(<RouterProvider router={router} />)
-    expect(await screen.findByText('Custom fallback')).toBeInTheDocument()
+    expect(
+      await screen.findByText(`Custom fallback for ${rootRouteId}`),
+    ).toBeInTheDocument()
     const navigation = router.navigate({ to: '/next' })
     await act(async () => {
       pending.resolve()

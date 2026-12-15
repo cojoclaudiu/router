@@ -34,7 +34,12 @@ export function CatchNotFound(props: {
   return (
     <CatchBoundary
       getResetKey={() => generation}
-      _notFound={(error) => props.fallback?.(error)}
+      errorComponent={({ error }) => {
+        if (!isNotFound(error)) {
+          throw error
+        }
+        return props.fallback?.(error)
+      }}
       onCatch={(error, errorInfo) => {
         if (isNotFound(error)) {
           props.onCatch?.(error, errorInfo)

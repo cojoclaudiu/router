@@ -12,10 +12,10 @@ import { CatchBoundary, ErrorComponent } from './CatchBoundary'
 import { useRouter } from './useRouter'
 import { matchContext } from './matchContext'
 import {
-  RouteNotFound,
   getNotFoundComponent,
   renderRouteNotFound,
 } from './renderRouteNotFound'
+import { catchNotFoundContext } from './not-found'
 import { ScrollRestoration } from './scroll-restoration'
 import { ClientOnly } from './ClientOnly'
 import {
@@ -25,6 +25,7 @@ import {
 import type {
   AnyRoute,
   AnyRouteMatch,
+  NotFoundError,
   RootRouteOptions,
 } from '@tanstack/router-core'
 import type { ErrorRouteComponent } from './route'
@@ -76,27 +77,25 @@ export const Match = React.memo(function MatchImpl({
 })
 
 function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
-  const route: AnyRoute = router.routesById[match.routeId]
+  const { routeId, ssr } = match
+  const route: AnyRoute = router.routesById[routeId]
 
+  const { errorComponent, onCatch, wrapInSuspense } = route.options
+  const defaults = router.options
   const pendingElement = renderPending(router, route)
+  const routeErrorComponent = errorComponent ?? defaults.defaultErrorComponent
+  const routeOnCatch = onCatch ?? defaults.defaultOnCatch
 
-  const routeErrorComponent =
-    route.options.errorComponent ?? router.options.defaultErrorComponent
-
-  const routeOnCatch = route.options.onCatch ?? router.options.defaultOnCatch
-
-  const resolvedNoSsr = match.ssr === false || match.ssr === 'data-only'
+  const resolvedNoSsr = ssr === false || ssr === 'data-only'
   // A root component may render the document itself. Only place its Suspense
   // boundary in pure CSR, inside an explicit shell, or when explicitly opted in.
-  const wrapInSuspense =
-    canWrapInSuspense(router, route, match.ssr) &&
-    (route.options.wrapInSuspense ??
+  const suspense =
+    canWrapInSuspense(router, route, ssr) &&
+    (wrapInSuspense ??
       pendingElement ??
       // A resolved lazy component clears the value, not the property. The
       // Suspense boundary must be identical on the server and during hydration.
-      (resolvedNoSsr ||
-        (route.options.errorComponent &&
-          'preload' in route.options.errorComponent)))
+      (resolvedNoSsr || (errorComponent && 'preload' in errorComponent)))
 
   // React cannot catch during SSR. Hydrate the same fallback without throwing
   // through markup that React would otherwise have to discard.
@@ -107,10 +106,10 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
   let content: React.ReactElement
   if (
     failure &&
-    (routeErrorComponent ||
-      (isServer ?? router.isServer) ||
-      (router._handoff && !router.options.disableGlobalCatchBoundary)) &&
-    (!(isServer ?? router.isServer) || failure.ssr === true)
+    ((isServer ?? router.isServer)
+      ? failure.ssr === true
+      : routeErrorComponent ||
+        (router._handoff && !defaults.disableGlobalCatchBoundary))
   ) {
     content = (
       <MatchError
@@ -124,7 +123,7 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
     if (!(isServer ?? router.isServer)) {
       // A legacy notFoundRoute can be appended below a nested layout.
       const parent =
-        route === router.options.notFoundRoute
+        route === defaults.notFoundRoute
           ? router.routesById[router.stores.ids.get()[match.index - 1]!]
           : route.parentRoute
       if (
@@ -132,13 +131,48 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
         getNotFoundComponent(router, route) ||
         (parent && getNotFoundComponent(router, parent))
       ) {
+        const notFound = (error: NotFoundError) => {
+          // The route or its options can be replaced after this match rendered.
+          const target = error.routeId
+          const current = router.routesById[routeId]
+          const local = getNotFoundComponent(router, current)
+          if (local && (!target || target === routeId)) {
+            return renderRouteNotFound(router, current, error, local)
+          }
+          // A direct target replaces its layout, except at the root.
+          const outlet = parent && getNotFoundComponent(router, parent)
+          if (
+            !outlet ||
+            (!parent.isRoot &&
+              target &&
+              (router.stores.byRoute.get(target)?.get()?.index ?? 0) <
+                match.index)
+          ) {
+            throw error
+          }
+          // An explicit CatchNotFound around the outlet takes precedence.
+          return (
+            <catchNotFoundContext.Consumer>
+              {(explicit) => {
+                if (explicit === parent.id) {
+                  throw error
+                }
+                return (
+                  <matchContext.Provider value={parent.id}>
+                    <React.Suspense fallback={null}>
+                      {renderRouteNotFound(router, parent, error, outlet)}
+                    </React.Suspense>
+                  </matchContext.Provider>
+                )
+              }}
+            </catchNotFoundContext.Consumer>
+          )
+        }
         content = (
           <CatchBoundary
             getResetKey={() => match}
             errorComponent={routeErrorComponent || undefined}
-            _notFound={(error) => (
-              <RouteNotFound match={match} parent={parent} error={error} />
-            )}
+            _notFound={notFound}
             onCatch={(error, info) => {
               if (!isNotFound(error)) {
                 if (process.env.NODE_ENV !== 'production') {
@@ -157,7 +191,7 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
   if (resolvedNoSsr) {
     content = <ClientOnly fallback={pendingElement}>{content}</ClientOnly>
   }
-  if (wrapInSuspense) {
+  if (suspense) {
     content = (
       <React.Suspense fallback={pendingElement}>{content}</React.Suspense>
     )
@@ -166,7 +200,7 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
   const scrollRestoration =
     (isServer ?? router.isServer) &&
     route.parentRoute?.id === rootRouteId &&
-    router.options.scrollRestoration ? (
+    defaults.scrollRestoration ? (
       <ScrollRestoration />
     ) : null
 
@@ -175,14 +209,14 @@ function matchView(router: ReturnType<typeof useRouter>, match: AnyRouteMatch) {
 
   // Keep scroll restoration in its own child slot for stable hydration IDs.
   return ShellComponent ? (
-    <matchContext.Provider value={match.routeId}>
+    <matchContext.Provider value={routeId}>
       <ShellComponent>
         {content}
         {scrollRestoration}
       </ShellComponent>
     </matchContext.Provider>
   ) : (
-    <matchContext.Provider value={match.routeId}>
+    <matchContext.Provider value={routeId}>
       {content}
       {scrollRestoration}
     </matchContext.Provider>
@@ -199,6 +233,7 @@ function MatchError({
   onCatch?: (error: unknown, info: React.ErrorInfo) => void
 }) {
   const router = useRouter()
+  const { abortController, error, id } = match
   if (!(isServer ?? router.isServer)) {
     // Fetching updates clone matches, and StrictMode replays mount effects.
     // Neither starts a new loader generation.
@@ -206,16 +241,16 @@ function MatchError({
     const reported = React.useRef<AbortController | undefined>(undefined)
     // eslint-disable-next-line react-hooks/rules-of-hooks -- condition is static
     React.useEffect(() => {
-      if (reported.current !== match.abortController) {
-        reported.current = match.abortController
-        onCatch?.(match.error, { componentStack: '' })
+      if (reported.current !== abortController) {
+        reported.current = abortController
+        onCatch?.(error, { componentStack: '' })
       }
-    }, [match, onCatch])
+    }, [abortController, error, onCatch])
   }
   const element = (
     <Component
-      error={match.error}
-      reset={() => router.invalidate({ filter: (m) => m.id === match.id })}
+      error={error}
+      reset={() => router.invalidate({ filter: (m) => m.id === id })}
       info={{ componentStack: '' }}
     />
   )
@@ -230,30 +265,23 @@ export const MatchInner = React.memo(function MatchInnerImpl({
   match: AnyRouteMatch
 }): any {
   const router = useRouter()
-  const routeId = match.routeId
-  const route = router.routesById[routeId] as AnyRoute
-  const key = React.useMemo(() => {
-    const remountFn =
-      route.options.remountDeps ?? router.options.defaultRemountDeps
-    const remountDeps = remountFn?.({
-      routeId,
-      loaderDeps: match.loaderDeps,
-      params: match._strictParams,
-      search: match._strictSearch,
-    })
-    return remountDeps ? JSON.stringify(remountDeps) : undefined
-  }, [
+  const {
     routeId,
-    match.loaderDeps,
-    match._strictParams,
-    match._strictSearch,
-    route.options.remountDeps,
-    router.options.defaultRemountDeps,
-  ])
+    loaderDeps,
+    _strictParams: params,
+    _strictSearch: search,
+  } = match
+  const route = router.routesById[routeId] as AnyRoute
+  const remountFn =
+    route.options.remountDeps ?? router.options.defaultRemountDeps
+  const Comp = route.options.component ?? router.options.defaultComponent
+  const key = React.useMemo(() => {
+    const deps = remountFn?.({ routeId, loaderDeps, params, search })
+    return deps ? JSON.stringify(deps) : undefined
+  }, [routeId, loaderDeps, params, search, remountFn])
   const out = React.useMemo(() => {
-    const Comp = route.options.component ?? router.options.defaultComponent
     return Comp ? <Comp key={key} /> : <Outlet />
-  }, [key, route.options.component, router.options.defaultComponent])
+  }, [key, Comp])
 
   if (match.status === 'pending') {
     if (router.ssr && !canWrapInSuspense(router, route, match.ssr)) {
