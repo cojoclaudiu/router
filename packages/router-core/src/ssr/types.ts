@@ -11,6 +11,10 @@ export interface DehydratedMatch {
   s: MakeRouteMatch['status']
   ssr?: MakeRouteMatch['ssr']
   g?: true
+  /** The server used the route's own pending component. */
+  p?: true
+  /** A failed loader must retry before its data can be reused as fresh. */
+  invalid?: true
 }
 
 export interface DehydratedRouter {

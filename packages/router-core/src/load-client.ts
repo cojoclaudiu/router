@@ -74,7 +74,7 @@ function loadComponents(
 export function loadRouteChunk(
   route: AnyRoute,
   // `false` waits only for lazy route options, before a boundary is selected.
-  componentType?: 'component' | 'errorComponent' | 'notFoundComponent' | false,
+  componentType?: RouteComponentType | false,
   onPendingReady?: () => void,
   task?: LoaderTask,
 ): Promise<void> | undefined {
@@ -815,7 +815,12 @@ function createLoaderTask(
       }
     }
     if (!reloadFailure) {
-      if (match.status !== 'success') {
+      // A 404 shell can be successful without an accepted loader result.
+      // Decide after lazy discovery, when the new outlet owner is known.
+      if (
+        match.status !== 'success' ||
+        (!match._notFound && route.options.loader && !('loaderData' in match))
+      ) {
         reload = true
       } else {
         const staleAge =
@@ -867,6 +872,7 @@ function createLoaderTask(
     routeLoader &&
     reload &&
     match.status === 'success' &&
+    'loaderData' in match &&
     !preload &&
     !options[4 /* sync */] &&
     ((isLoaderFn ? undefined : routeLoader.staleReloadMode) ??
@@ -1338,11 +1344,10 @@ export async function projectLane(
   router: AnyRouter,
   lane: ReducedLane,
   signal: AbortSignal,
-  start = 0,
   end = lane[1 /* matches */].length,
 ): Promise<ProjectedLane> {
   const matches = lane[1 /* matches */]
-  for (let index = start; index < end; index++) {
+  for (let index = 0; index < end; index++) {
     const match = matches[index]!
     const routeOptions = getRoute(router, match).options
     if (routeOptions.head || routeOptions.scripts) {
@@ -1386,13 +1391,25 @@ async function executeClientLane(
   matches: Array<AnyRouteMatch>,
   options: ExecuteLaneOptions,
 ): Promise<LaneResult> {
+  // A complete handoff already projected the server-selected boundary and
+  // loaded its chunks. Only a partial handoff needs client work.
+  if (options[6 /* resolvedPrefix */] === matches.length) {
+    return [location, matches]
+  }
   const matched = [location, matches as Array<WorkMatch>] as MatchedLane
   const signal = options[0 /* controller */].signal
   let reduced: ReducedLane | ControlOutcome
   try {
     const presented = router.stores.matches.get()
     let plannedBoundary = matches.findIndex((match) => match._notFound)
-    if (router.options.notFoundMode !== 'root' && plannedBoundary >= 0) {
+    const pendingError =
+      options[6 /* resolvedPrefix */] !== undefined &&
+      matches[plannedBoundary]?.error
+    if (
+      router.options.notFoundMode !== 'root' &&
+      plannedBoundary >= 0 &&
+      !pendingError
+    ) {
       const boundary = await getNotFoundBoundary(
         router,
         matches,
@@ -1507,6 +1524,9 @@ async function executeClientLane(
       )
     }
     reduced = await reduction
+    if (pendingError && matches[plannedBoundary]?._notFound) {
+      matches[plannedBoundary]!.error ??= pendingError
+    }
   } catch (cause) {
     discardBackground(router, matched)
     if (cause === signal && signal.aborted) {
@@ -1517,14 +1537,7 @@ async function executeClientLane(
   if (isControl(reduced)) {
     return reduced
   }
-  return projectLane(
-    router,
-    reduced,
-    signal,
-    options[6 /* resolvedPrefix */] === matches.length
-      ? options[6 /* resolvedPrefix */]
-      : 0,
-  )
+  return projectLane(router, reduced, signal)
 }
 
 /**
@@ -2067,7 +2080,7 @@ export async function loadClientRoute(
   const resolvedPrefix = hydrationController
     ? handoff![1 /* finish */](matches)
     : undefined
-  if (resolvedPrefix) {
+  if (resolvedPrefix !== undefined) {
     controller = hydrationController!
   } else {
     hydrationController?.abort()
@@ -2136,7 +2149,7 @@ export async function loadClientRoute(
   // An unresolved cold root has no UI to retain. Provisional not-found waits
   // for lazy routes to place the final boundary.
   if (
-    resolvedPrefix ||
+    resolvedPrefix !== undefined ||
     (!router._committed.length &&
       matches[0]?.status !== 'success' &&
       !matches.some((match) => match._notFound))
@@ -2355,16 +2368,10 @@ export async function hydrate(router: AnyRouter): Promise<void> {
     verifiedAssetEnd = Math.min(verifiedAssetEnd, index + 1)
     const removed = committed.splice(index)
     for (const match of removed) {
-      if (
-        getRoute(router, match).options.loader &&
-        (match.status === 'success' ||
-          (!match.invalid && 'loaderData' in match))
-      ) {
+      if ('loaderData' in match && getRoute(router, match).options.loader) {
         cacheLoaderMatch(
           router,
-          // Phase jump: dehydrated server data is already past the loader
-          // phase — the guard above verified a settled success (or transported
-          // loaderData), so this clone is settled without a client settleInto.
+          // Transported loader data is settled, but may still be stale.
           {
             ...match,
             status: 'success',
@@ -2385,90 +2392,112 @@ export async function hydrate(router: AnyRouter): Promise<void> {
     dehydratedMatches.length > candidates.length
       ? candidates.findIndex((match) => match._notFound) + 1
       : dehydratedMatches.length
+  while (
+    verifiedAssetEnd < shared &&
+    dehydratedMatches[verifiedAssetEnd]!.i ===
+      dehydrateSsrMatchId(candidates[verifiedAssetEnd]!.id)
+  ) {
+    verifiedAssetEnd++
+  }
+  // A verified lazy boundary can supersede the eager URL miss. A shell or
+  // mismatched suffix must not displace it.
+  const last = dehydratedMatches[shared - 1]
+  const serverBoundary =
+    verifiedAssetEnd === shared && (last?.g || last?.s !== 'success')
+  function clearEagerMiss(matches: Array<AnyRouteMatch>) {
+    const eager = matches.find((match) => match._notFound)
+    if (eager) {
+      eager._notFound = false
+    }
+  }
+  if (serverBoundary) {
+    clearEagerMiss(candidates)
+  }
   let isTerminal = false
-  for (let index = 0; index < shared; index++) {
+  for (let index = 0; index < verifiedAssetEnd; index++) {
     const candidate = candidates[index]!
     const dehydrated = dehydratedMatches[index]!
-    if (dehydrated.i !== dehydrateSsrMatchId(candidate.id)) {
-      pendingBoundary ??= index
-      break
-    }
-    verifiedAssetEnd = index + 1
     const route = getRoute(router, candidate)
+    const { s: status, ssr } = dehydrated
+    candidate.invalid = !!dehydrated.invalid
     if (
       'l' in dehydrated ||
-      (dehydrated.s === 'success' &&
+      (status === 'success' &&
+        !candidate.invalid &&
         dehydrated.e === undefined &&
         route.options.loader)
     ) {
       candidate.loaderData = dehydrated.l
     }
-    candidate.status = dehydrated.s
-    candidate.ssr = dehydrated.ssr
-    route.options.ssr = candidate.ssr
+    candidate.status = status
+    candidate.ssr = ssr
+    route.options.ssr = ssr
     candidate.updatedAt = dehydrated.u
     candidate.error = dehydrated.e
     candidate._notFound ||= dehydrated.g
-    const terminal =
-      candidate.status === 'error' ||
-      candidate.status === 'notFound' ||
-      candidate._notFound
-    if (terminal) {
-      isTerminal = true
-      committed.push(candidate)
-      if (candidate.ssr === false || candidate.ssr === 'data-only') {
-        pendingBoundary ??= index
-      }
-      break
-    }
-    if (candidate.status === 'pending') {
+    if (status === 'pending') {
       pendingBoundary ??= index
+      verifiedAssetEnd = index + 1
       break
     }
 
     committed.push(candidate)
-    if (candidate.ssr === 'data-only') {
+    isTerminal = status !== 'success' || !!candidate._notFound
+    if (ssr === 'data-only' || (isTerminal && ssr === false)) {
       pendingBoundary ??= index
     }
+    if (isTerminal) {
+      verifiedAssetEnd = index + 1
+      break
+    }
   }
-  if (
-    !isTerminal &&
-    committed.length === shared &&
-    shared < candidates.length
-  ) {
-    pendingBoundary = shared
+  if (!isTerminal && committed.length < candidates.length) {
+    pendingBoundary ??= committed.length
   }
 
-  // Hooks observe structural membership. Execution remains limited to
-  // `committed`, the accepted server prefix.
-  const chunks = committed.map(async (match) => {
+  // Start imports together, but retire the suffix at the first failed route.
+  const chunks = []
+  for (let index = 0; index < verifiedAssetEnd; index++) {
+    const match = candidates[index]!
+    const route = getRoute(router, match)
     try {
-      const route = getRoute(router, match)
-      await (match._notFound
-        ? Promise.all([
-            loadRouteChunk(route),
-            loadRouteChunk(route, 'notFoundComponent'),
-          ])
-        : loadRouteChunk(
-            route,
-            match.status === 'error'
-              ? 'errorComponent'
-              : match.status === 'notFound'
-                ? 'notFoundComponent'
-                : undefined,
-          ))
-      return true
+      let chunk
+      if (match.status === 'pending') {
+        // Fuzzy lookup can reveal a lazy pending component on the server.
+        if (index !== pendingBoundary || !dehydratedMatches[index]!.p) {
+          break
+        }
+        chunk = loadRouteChunk(route, 'pendingComponent')
+      } else if (match._notFound) {
+        chunk = Promise.all([
+          loadRouteChunk(route),
+          preloadBoundary(route, 'notFoundComponent'),
+        ])
+      } else {
+        chunk =
+          match.status === 'success'
+            ? loadRouteChunk(route)
+            : loadBoundaryChunk(route, match)
+      }
+      chunks.push(
+        chunk?.then(
+          () => true,
+          () => false,
+        ) ?? true,
+      )
     } catch {
-      return false
+      chunks.push(false)
     }
-  })
+  }
   let chunkFailure = 0
   try {
-    while (
-      chunkFailure < chunks.length &&
-      (await waitFor(chunks[chunkFailure]!, controller.signal))
-    ) {
-      chunkFailure++
+    for (; chunkFailure < chunks.length; chunkFailure++) {
+      const ready = chunks[chunkFailure]!
+      if (
+        !(isPromise(ready) ? await waitFor(ready, controller.signal) : ready)
+      ) {
+        break
+      }
     }
   } catch {
     return
@@ -2520,11 +2549,7 @@ export async function hydrate(router: AnyRouter): Promise<void> {
         if (!isCurrent()) {
           return
         }
-        if (
-          match.status !== 'error' &&
-          match.status !== 'notFound' &&
-          !match._notFound
-        ) {
+        if (match.status !== 'error' && !isNotFoundMatch(match)) {
           // Never present transported success without reconstructed context.
           pendingBoundary = Math.min(pendingBoundary ?? index, index)
           retryFrom(index)
@@ -2544,32 +2569,38 @@ export async function hydrate(router: AnyRouter): Promise<void> {
 
   await projectLane(
     router,
-    [location, candidates] as any,
+    [location, candidates],
     controller.signal,
-    0,
     verifiedAssetEnd,
   )
   if (!isCurrent()) {
     return
   }
-  const needsClientLoad =
-    pendingBoundary !== undefined || committed.length < shared
   const committedMatches =
-    isTerminal && committed.length === shared ? candidates : committed
+    isTerminal &&
+    committed.length === shared &&
+    (serverBoundary ||
+      dehydratedMatches.length >= candidates.length ||
+      router.options.notFoundMode === 'root')
+      ? candidates
+      : committed
+  const needsClientLoad =
+    pendingBoundary !== undefined || committedMatches.length < candidates.length
   let presented = needsClientLoad ? candidates : committedMatches
   let dataOnlyAssetEnd: number | undefined
-  if (needsClientLoad && pendingBoundary !== undefined) {
+  if (pendingBoundary !== undefined) {
     const boundary = presented[pendingBoundary]!
+    const isDataOnly = boundary.ssr === 'data-only'
     // A verified descendant proves this data-only boundary was nonterminal.
     dataOnlyAssetEnd =
-      boundary.ssr === 'data-only' && verifiedAssetEnd > pendingBoundary + 1
+      isDataOnly && verifiedAssetEnd > pendingBoundary + 1
         ? verifiedAssetEnd
         : undefined
     presented = presented.slice()
     presented[pendingBoundary] = {
       ...boundary,
       status: 'pending',
-      ssr: boundary.ssr === 'data-only' ? 'data-only' : false,
+      ssr: isDataOnly ? 'data-only' : false,
       _assetEnd: dataOnlyAssetEnd,
     }
   }
@@ -2578,10 +2609,11 @@ export async function hydrate(router: AnyRouter): Promise<void> {
     const historyLocation = router.history.location
     return needsClientLoad &&
       !router._tx &&
+      router.latestLocation.href === location.href &&
       historyLocation.href === handoffHistoryHref &&
       historyLocation.state === handoffHistoryState &&
       router._committed === committedMatches &&
-      committedMatches.length &&
+      verifiedAssetEnd &&
       !controller.signal.aborted
       ? controller
       : undefined
@@ -2599,6 +2631,7 @@ export async function hydrate(router: AnyRouter): Promise<void> {
       if (
         !matches ||
         !claim() ||
+        matches.length !== candidates.length ||
         committedMatches.some((match, index) => match.id !== matches[index]?.id)
       ) {
         controller.abort()
@@ -2613,7 +2646,14 @@ export async function hydrate(router: AnyRouter): Promise<void> {
           }
         }
       }
-      const clones = committedMatches.map((match) => ({ ...match }))
+      const clones = committedMatches.map((match, index) => ({
+        ...match,
+        // If reconstruction stopped early, retain the rematch's fuzzy miss.
+        _notFound:
+          committedMatches === candidates
+            ? match._notFound
+            : matches[index]!._notFound,
+      }))
       if (handoffAssetEnd !== undefined) {
         clones[pendingBoundary!]!._assetEnd = handoffAssetEnd
       }
@@ -2621,8 +2661,19 @@ export async function hydrate(router: AnyRouter): Promise<void> {
       for (let index = prefix; index < matches.length; index++) {
         const match = matches[index]!
         const hydrated = candidates[index]
-        if (hydrated?.id === match.id && hydrated._ctx) {
-          match._ctx = hydrated._ctx
+        if (hydrated?.id === match.id) {
+          if (hydrated._ctx) {
+            match._ctx = hydrated._ctx
+          }
+          if (
+            hydrated.status === 'pending' &&
+            hydrated._notFound &&
+            hydrated.error
+          ) {
+            clearEagerMiss(matches)
+            match._notFound = true
+            match.error = hydrated.error
+          }
         }
         match.abortController = controller
       }

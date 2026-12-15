@@ -8,7 +8,7 @@ import {
 import { decodePath, isPromise } from '../utils'
 import { createSieveCache } from '../sieve-cache'
 import { rootRouteId } from '../root'
-import { _getRenderedMatches } from '../load-client'
+import { _getRenderedMatches, getRoute } from '../load-client'
 import {
   MATCH_SETTLED_ABORT_REASON,
   isProjectionBoundary,
@@ -86,6 +86,14 @@ export function dehydrateMatch(match: AnyRouteMatch): DehydratedMatch {
   }
   if (match._notFound) {
     dehydratedMatch.g = true
+  }
+  if (match.invalid && (!match._notFound || 'loaderData' in match)) {
+    dehydratedMatch.invalid = true
+  }
+  // On failure, an omitted value can't distinguish an accepted undefined
+  // from a loader that has never succeeded.
+  if ((match.invalid || match.error !== undefined) && 'loaderData' in match) {
+    dehydratedMatch.l = match.loaderData
   }
   return dehydratedMatch
 }
@@ -521,6 +529,13 @@ export function attachRouterServerSsrUtils<TRouter extends AnyRouter>({
         matchesToDehydrate = matchesToDehydrate.slice(0, 1)
       }
       const matches = matchesToDehydrate.map(dehydrateMatch)
+      const last = matchesToDehydrate.at(-1)
+      if (
+        last?.status === 'pending' &&
+        getRoute(router, last).options.pendingComponent
+      ) {
+        matches.at(-1)!.p = true
+      }
 
       let manifestToDehydrate: Manifest | undefined = undefined
       // Only currently matched routes are dehydrated. Other route assets are

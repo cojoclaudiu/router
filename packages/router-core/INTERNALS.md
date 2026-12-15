@@ -445,17 +445,11 @@ and does not preserve the private parent chain: merged context and `beforeLoad`
 output are cleared. Same-ID `_ctx`, loader identity, and successful loader data
 remain reusable by design.
 
-Hydration retry is the transported-work exception because it did not run those
-client loader tasks. There, `loaderData` membership together with
-`invalid === false` proves a transported successful generation even when
-terminal boundary state is attached to the match. Hydration normalizes that copy
-before passing it through the same cache identity and lease rules.
-
-The dehydrated payload omits `loaderData` both when no loader result exists and
-when the accepted result is `undefined`. This deliberately keeps the HTML
-payload smaller at the cost of making those states indistinguishable after
-transport. Reconstruction preserves the absence and does not treat an omitted
-value as reusable loader success during hydration retry.
+Hydration infers an omitted `undefined` result for an ordinary successful
+loader. On failure, the payload includes any previously accepted `loaderData`,
+even `undefined`, so absence means the loader never succeeded. A failed
+ancestor above the boundary stays `invalid` and retries on reuse. Only
+accepted results can enter the loader cache during reconstruction.
 
 The cache may deliberately contain a successful generation with the same match
 ID as a committed match. For example, a navigation can finish an ancestor
@@ -655,8 +649,7 @@ prefix is checked root-to-leaf. The first failed ancestor without its own accept
 `loaderData` property replaces a deeper failure because that deeper boundary is
 not reachable. Locally retained loader data, including an accepted `undefined`,
 keeps the ancestor renderable with stale data and preserves settlement
-chronology. An `undefined` result reconstructed from SSR is intentionally absent
-under the transport policy above.
+chronology. Hydration restores this distinction using the transport policy above.
 
 A redirect is control flow and wins even after an ancestor loader has already
 failed. Reduction therefore waits for started descendant loader work to reveal
@@ -1209,11 +1202,18 @@ that hydration ran its context or route hooks. Terminal hydration loads the
 chunks required by the selected error/not-found boundary, but not normal
 component chunks below it. Neither route context nor projection runs below the
 transported boundary.
-The transported terminal route remains authoritative even when its effective
+The settled terminal route remains authoritative even when its effective
 SSR policy is `false` or `'data-only'`: route context or validation was still
 allowed to fail on the server, so hydration must not turn that outcome into an
 unresolved client-only route. Before-load and loader work remain skipped there
 according to the server policy.
+
+An outlet failure needs both the layout and fallback chunks. A complete
+handoff reuses that selection without searching hidden descendants again.
+A pending `ssr: false` match is not settled, even when marked `_notFound`:
+its `beforeLoad` and loader still run on the client. Hydration prepares its
+own pending component only if the server selected it. Otherwise importing
+lazy options too early could replace the server's default fallback.
 
 Every executed context, `head`, and `scripts` hook nevertheless receives the
 complete locally matched candidate lane. Hook arguments describe structural
