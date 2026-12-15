@@ -418,6 +418,66 @@ describe('hydration route chunks below a server boundary', () => {
     ).toEqual(['/shop'])
   })
 
+  test.each([
+    { ssr: true, disabled: false },
+    { ssr: true, disabled: true },
+    { ssr: 'data-only', disabled: true },
+  ] as const)(
+    'loads only the catching error component (ssr=$ssr, default disabled=$disabled)',
+    async ({ ssr, disabled }) => {
+      const preloaded: Array<string> = []
+      const loader = vi.fn(() => {
+        throw new Error('child failed')
+      })
+      const router = await roundTrip((isServer) => {
+        const boundary = (name: string) =>
+          Object.assign(() => null, {
+            preload: async () => {
+              preloaded.push(`${isServer ? 'server' : 'client'}:${name}`)
+            },
+          })
+        const root = new BaseRootRoute({})
+        const parent = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'parent',
+        }).lazy(async () => ({
+          options: { id: '/parent', errorComponent: boundary('parent') },
+        }))
+        const child = new BaseRoute({
+          getParentRoute: () => parent,
+          path: 'child',
+          ssr,
+          loader,
+        }).lazy(async () => ({
+          options: {
+            id: '/parent/child',
+            errorComponent: disabled ? false : undefined,
+          },
+        }))
+        const options = {
+          routeTree: root.addChildren([parent.addChildren([child])]),
+          history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+          isServer,
+          defaultErrorComponent: boundary('default'),
+        }
+        return createTestRouter(options)
+      })
+
+      if (ssr === 'data-only') {
+        await router.load()
+      }
+      const name = disabled ? 'parent' : 'default'
+      expect(preloaded).toEqual(
+        ssr === true
+          ? [`server:${name}`, `client:${name}`]
+          : [`client:${name}`],
+      )
+      expect(loader).toHaveBeenCalledOnce()
+      expect(router.state.matches[1]?.status).toBe('success')
+      expect(router.state.matches[2]?.status).toBe('error')
+    },
+  )
+
   test('hydrates an error boundary without requiring its normal component chunk', async () => {
     const serverError = new Error('server beforeLoad failed')
     const serverBeforeLoad = vi.fn(() => {

@@ -35,6 +35,32 @@ afterEach(async () => {
 })
 
 describe('route boundary component preloads', () => {
+  test.each([false, true])(
+    'a failed lazy import still allows an eager boundary to catch a guard error (isServer=%s)',
+    async (isServer) => {
+      const error = new Error('guard failed')
+      const preload = vi.fn(() => Promise.resolve())
+      const root = new BaseRootRoute({})
+      const child = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'child',
+        beforeLoad: () => {
+          throw error
+        },
+        errorComponent: Object.assign(() => null, { preload }),
+      }).lazy(() => Promise.reject(new Error('lazy import failed')))
+      const router = createTestRouter({
+        routeTree: root.addChildren([child]),
+        history: createMemoryHistory({ initialEntries: ['/child'] }),
+        isServer,
+      })
+
+      await router.load()
+      expect(preload).toHaveBeenCalledOnce()
+      expect(router.state.matches[1]?.error).toBe(error)
+    },
+  )
+
   test('errorComponent preload resolves without waiting for a pending route component preload', async () => {
     const componentGate = createControlledPromise<void>()
     const errorComponentGate = createControlledPromise<void>()

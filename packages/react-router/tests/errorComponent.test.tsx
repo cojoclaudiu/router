@@ -16,6 +16,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   notFound,
 } from '../src'
 import {
@@ -279,6 +280,32 @@ describe.each([true, false])(
     })
   },
 )
+
+test('the first render after load shows the lazy ancestor error component', async () => {
+  const root = createRootRoute({ component: Outlet })
+  const parent = createRoute({
+    getParentRoute: () => root,
+    path: 'parent',
+    component: Outlet,
+    errorComponent: lazyRouteComponent(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return { default: MyErrorComponent }
+    }),
+  })
+  const child = createRoute({
+    getParentRoute: () => parent,
+    path: 'child',
+    loader: throwFn,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([parent.addChildren([child])]),
+    history: createMemoryHistory({ initialEntries: ['/parent/child'] }),
+  })
+
+  await router.load()
+  render(<RouterProvider router={router} />)
+  expect(screen.getByText('Error: error thrown')).toBeInTheDocument()
+})
 
 test('global catch boundary resets when a background child generation recovers', async () => {
   const refresh = createControlledPromise<number>()
