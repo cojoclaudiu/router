@@ -84,7 +84,7 @@ export const Match = (props: { routeId: string }) => {
     // Without a separate shell, the root component can own the document
     // and <Scripts>. Keep the implicit SSR fallback inside that document.
     if (
-      ((isServer ?? router.isServer) || Solid.sharedConfig.context) &&
+      ((isServer ?? router.isServer) || router.ssr) &&
       currentMatch().status === 'error' &&
       !resolvedNoSsr() &&
       !router.routesById[rootRouteId].options.shellComponent
