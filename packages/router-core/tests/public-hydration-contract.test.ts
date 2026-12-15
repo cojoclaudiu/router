@@ -863,6 +863,44 @@ describe('public hydration contracts', () => {
     expect(router.state.resolvedLocation?.pathname).toBe('/page')
   })
 
+  test('a same-URL load started by validateSearch keeps the adopted hydration signal', async () => {
+    const validateSearch = vi.fn(() => ({}))
+    const loader = vi.fn(() => 'client data')
+    const makeRouter = (isServer: boolean) => {
+      const root = new BaseRootRoute({ validateSearch })
+      const page = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'page',
+        ssr: false,
+        loader,
+      })
+      return createTestRouter({
+        routeTree: root.addChildren([page]),
+        history: createMemoryHistory({ initialEntries: ['/page'] }),
+        isServer,
+      })
+    }
+    mockWindow.$_TSR = await dehydrateToBootstrap(
+      makeRouter(true),
+      testManifest,
+    )
+    const router = makeRouter(false)
+    await hydrate(router)
+    const signal = router.state.matches[0]!.abortController.signal
+    let replacement: Promise<void> | undefined
+    validateSearch.mockImplementationOnce(() => {
+      replacement = router.load()
+      return {}
+    })
+
+    await router.load()
+    expect(replacement).toBeDefined()
+    await replacement
+    expect(signal.aborted).toBe(false)
+    expect(router.state.matches[1]?.loaderData).toBe('client data')
+    expect(loader).toHaveBeenCalledOnce()
+  })
+
   test('does not hand transported context to a reentrant navigation for another location', async () => {
     const rootBeforeLoad = vi.fn(() => ({ source: 'client' }))
     const newLoader = vi.fn(

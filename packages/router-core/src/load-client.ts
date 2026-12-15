@@ -2081,7 +2081,6 @@ export async function loadClientRoute(
     return
   }
   const sameHref = previousLocation.href === location.href
-  let controller = preflight
   const matches =
     process.env.NODE_ENV !== 'production' && rematerialize
       ? router.matchRoutes(location, {
@@ -2093,17 +2092,15 @@ export async function loadClientRoute(
   const resolvedPrefix = hydrationController
     ? handoff![1 /* finish */](matches)
     : undefined
-  if (resolvedPrefix !== undefined) {
-    controller = hydrationController!
-  } else {
-    hydrationController?.abort()
-  }
   if (preflight.signal.aborted) {
     transferMatchResources(router, matches)
     await awaitCurrent(router, previousOwner)
     return
   }
   router._preflight = undefined
+  // Only finish can reject the handoff. A replacement may already own it.
+  const controller =
+    resolvedPrefix === undefined ? preflight : hydrationController!
 
   let settle: ((value: void | PromiseLike<void>) => void) | undefined
   const run = () =>

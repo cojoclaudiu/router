@@ -1,6 +1,14 @@
 import { describe, expectTypeOf, test } from 'vitest'
 import { isNotFoundMatch } from '../src'
 import type { NotFoundRouteProps, RegisteredRouter, RouteIds } from '../src'
+import type { DehydratedMatch } from '../src/ssr/client'
+
+test('dehydrated pending and retry hints are optional true literals', () => {
+  expectTypeOf<Pick<DehydratedMatch, 'p' | 'invalid'>>().toEqualTypeOf<{
+    p?: true
+    invalid?: true
+  }>()
+})
 
 test('isNotFoundMatch preserves route types when finding a match', () => {
   const matches = [

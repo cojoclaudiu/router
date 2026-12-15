@@ -1270,8 +1270,9 @@ The two-phase transfer proceeds as follows:
 3. Finish revalidates handoff identity, transaction absence, hydration
    controller liveness, captured location identity, and the exact committed
    owner.
-4. On rejection, the handoff clears itself before aborting its controller,
-   so abort listeners cannot reenter and claim a rejected handoff.
+4. Only the handoff can reject and abort its controller. It clears its slot
+   before aborting so listeners cannot reenter and claim it. A superseded
+   planner must not abort a controller its replacement already adopted.
 5. On acceptance, the accepted matches replace the planner's private copies. A
    successfully reconstructed terminal handoff owns the complete local branch,
    even though its SSR payload was prefix-capped, so it has no local suffix to
