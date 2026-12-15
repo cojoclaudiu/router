@@ -100,7 +100,16 @@ describe('hydration terminal lane', () => {
   })
 
   test('keeps a hydrated pending fallback through its minimum before a terminal result', async () => {
+    const loader = vi.fn(() => ({ name: 'client' }))
     const rootRoute = createRootRoute({
+      ssr: false,
+      loader,
+      component: () => (
+        <>
+          <div>{rootRoute.useLoaderData().name}</div>
+          <Outlet />
+        </>
+      ),
       pendingMs: 0,
       pendingMinMs: 100,
       pendingComponent: () => <div role="status">Missing page pending</div>,
@@ -136,6 +145,8 @@ describe('hydration terminal lane', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5)
     })
+    expect(loader).toHaveBeenCalledOnce()
+    expect(screen.getByText('client')).toBeInTheDocument()
     expect(screen.getByText('Missing page')).toBeInTheDocument()
   })
 })

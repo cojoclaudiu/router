@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createMemoryHistory } from '@tanstack/history'
-import { BaseRootRoute, BaseRoute, isNotFound, notFound } from '../src'
+import {
+  BaseRootRoute,
+  BaseRoute,
+  isNotFound,
+  isNotFoundMatch,
+  notFound,
+} from '../src'
 import { hydrate } from '../src/ssr/client'
 import { createTestRouter, dehydrateToBootstrap } from './routerTestUtils'
+import type { AnyRouter } from '../src'
 import type { TsrSsrGlobal } from '../src/ssr/types'
 import type { ServerManifest } from '../src/manifest'
 
@@ -19,6 +26,225 @@ describe('hydration route chunks below a server boundary', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  async function roundTrip(makeRouter: (isServer: boolean) => AnyRouter) {
+    mockWindow.$_TSR = await dehydrateToBootstrap(
+      makeRouter(true),
+      testManifest,
+    )
+    const router = makeRouter(false)
+    await hydrate(router)
+    return router
+  }
+
+  test.each([
+    ['/missing', false, true],
+    ['/app/missing', true, true],
+    ['/app/known', true, false],
+  ] as const)(
+    'runs client-only hooks once on %s and keeps the SSR prefix',
+    async (path, nested, missing) => {
+      const beforeLoad = vi.fn(() => ({ name: 'client' }))
+      const loader = vi.fn(() => 'ready')
+      const rootLoader = vi.fn(() => 'server')
+      const router = await roundTrip((isServer) => {
+        const boundary = { beforeLoad, loader, notFoundComponent: () => null }
+        const root = new BaseRootRoute(
+          nested ? { loader: rootLoader } : boundary,
+        )
+        const app = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'app',
+          ssr: false,
+          ...boundary,
+        })
+        const known = new BaseRoute({
+          getParentRoute: () => app,
+          path: 'known',
+        })
+        return createTestRouter({
+          routeTree: root.addChildren([app.addChildren([known])]),
+          defaultSsr: nested,
+          history: createMemoryHistory({ initialEntries: [path] }),
+          isServer,
+        })
+      })
+
+      const index = nested ? 1 : 0
+      expect(router.state.matches[index]?.status).toBe('pending')
+      expect(beforeLoad).not.toHaveBeenCalled()
+      expect(loader).not.toHaveBeenCalled()
+      await router.load()
+      expect(beforeLoad).toHaveBeenCalledOnce()
+      expect(loader).toHaveBeenCalledOnce()
+      expect(router.state.matches[index]).toMatchObject({
+        status: 'success',
+        context: { name: 'client' },
+        loaderData: 'ready',
+      })
+      expect(router.state.matches.some(isNotFoundMatch)).toBe(missing)
+      if (nested) {
+        expect(rootLoader).toHaveBeenCalledOnce()
+        expect(router.state.matches[0]?.loaderData).toBe('server')
+      }
+    },
+  )
+
+  test('retains a root failure on a rematch but not on another missing URL', async () => {
+    const loader = vi.fn(() => {
+      throw notFound({ data: 'first miss' })
+    })
+    const router = await roundTrip((isServer) =>
+      createTestRouter({
+        routeTree: new BaseRootRoute({ loader, shouldReload: false }),
+        history: createMemoryHistory({ initialEntries: ['/missing'] }),
+        isServer,
+      }),
+    )
+    await router.load()
+    expect(router.state.matches[0]?.error).toMatchObject({ data: 'first miss' })
+    await router.navigate({ href: '/other' })
+    expect(loader).toHaveBeenCalledOnce()
+    expect(router.state.matches[0]).toMatchObject({
+      _notFound: true,
+      error: undefined,
+    })
+  })
+
+  test.each(['none', 'undefined', 'value'])(
+    'retries a failed ancestor with prior loader result: %s',
+    async (prior) => {
+      const previous = prior === 'value' ? 'previous' : undefined
+      const loader = vi.fn<() => string | undefined>(() => 'recovered')
+      const makeRouter = (isServer: boolean) => {
+        const root = new BaseRootRoute({ loader, shouldReload: false })
+        const missing = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'missing',
+          notFoundComponent: () => null,
+        })
+        const valid = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'valid',
+        })
+        return createTestRouter({
+          routeTree: root.addChildren([missing, valid]),
+          history: createMemoryHistory({ initialEntries: ['/missing'] }),
+          defaultStaleReloadMode: 'blocking',
+          isServer,
+        })
+      }
+      const server = makeRouter(true)
+      if (prior !== 'none') {
+        loader.mockReturnValueOnce(previous)
+        await server.load()
+      }
+      loader.mockImplementationOnce(() => {
+        throw notFound({ routeId: '/missing' })
+      })
+      mockWindow.$_TSR = await dehydrateToBootstrap(server, testManifest)
+      const router = makeRouter(false)
+      await hydrate(router)
+      expect(router.state.matches[1]?.status).toBe('notFound')
+      expect(router.state.matches[0]?.loaderData).toBe(previous)
+      expect('loaderData' in router.state.matches[0]!).toBe(prior !== 'none')
+
+      await router.navigate({ to: '/valid' })
+      expect(router.state.matches[0]?.loaderData).toBe('recovered')
+    },
+  )
+
+  test.each([true, 'data-only'] as const)(
+    'loads both outlet chunks once for a bubbled ssr=%s failure',
+    async (ssr) => {
+      const layout = vi.fn(() => Promise.resolve())
+      const fallback = vi.fn(() => Promise.resolve())
+      const hidden = vi.fn(() => Promise.reject(new Error('hidden chunk')))
+      const parentLoader = vi.fn(() => 'parent data')
+      const childLoader = vi.fn(() => {
+        throw notFound({ data: 'missing child' })
+      })
+      const path = '/parent/child/edit'
+      const router = await roundTrip((isServer) => {
+        const component = (preload: () => Promise<void>) =>
+          Object.assign(() => null, { preload: isServer ? undefined : preload })
+        const root = new BaseRootRoute({})
+        const parent = new BaseRoute({
+          getParentRoute: () => root,
+          path: 'parent',
+          ssr,
+          loader: parentLoader,
+          component: component(layout),
+          notFoundComponent: component(fallback),
+        })
+        const child = new BaseRoute({
+          getParentRoute: () => parent,
+          path: 'child',
+          loader: childLoader,
+          component: component(hidden),
+        })
+        const edit = new BaseRoute({
+          getParentRoute: () => child,
+          path: 'edit',
+          notFoundComponent: () => null,
+        })
+        return createTestRouter({
+          routeTree: root.addChildren([
+            parent.addChildren([child.addChildren([edit])]),
+          ]),
+          history: createMemoryHistory({ initialEntries: [path] }),
+          isServer,
+        })
+      })
+
+      if (ssr === 'data-only') {
+        expect(router.state.matches[1]?.status).toBe('pending')
+        await router.load()
+      }
+      expect(router.state.resolvedLocation?.pathname).toBe(path)
+      expect(router.state.matches[1]).toMatchObject({
+        status: 'success',
+        _notFound: true,
+        loaderData: 'parent data',
+        error: { routeId: '/parent', data: 'missing child' },
+      })
+      expect(router.state.matches[3]?._notFound).toBeFalsy()
+      expect(parentLoader).toHaveBeenCalledOnce()
+      expect(childLoader).toHaveBeenCalledOnce()
+      expect(layout).toHaveBeenCalledOnce()
+      expect(fallback).toHaveBeenCalledOnce()
+      expect(hidden).not.toHaveBeenCalled()
+    },
+  )
+
+  test('moves a fuzzy miss to the lazy boundary without losing its data', async () => {
+    const loader = vi.fn(() => 'about data')
+    const router = await roundTrip((isServer) => {
+      const root = new BaseRootRoute({ notFoundComponent: () => null })
+      const about = new BaseRoute({
+        getParentRoute: () => root,
+        path: 'about',
+        loader,
+      }).lazy(async () => ({
+        options: { id: '/about', notFoundComponent: () => null },
+      }))
+      return createTestRouter({
+        routeTree: root.addChildren([about]),
+        history: createMemoryHistory({ initialEntries: ['/about/missing'] }),
+        isServer,
+      })
+    })
+    if (!router.state.resolvedLocation) {
+      await router.load()
+    }
+    expect(router.state.matches[0]?._notFound).toBeFalsy()
+    expect(router.state.matches[1]).toMatchObject({
+      _notFound: true,
+      status: 'success',
+      loaderData: 'about data',
+    })
+    expect(loader).toHaveBeenCalledOnce()
   })
 
   test('hydrates an error boundary without requiring its normal component chunk', async () => {
