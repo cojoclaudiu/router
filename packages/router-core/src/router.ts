@@ -1763,9 +1763,12 @@ export class RouterCore<
         }
       }
 
-      // If we have a global not found, mark the right match as global not found
+      // Reuse the loader result, not a previous URL's not-found payload.
       const _notFound = _notFoundRouteId === route.id
-      if (match._notFound && !_notFound) {
+      if (
+        match._notFound &&
+        (!_notFound || next.href !== this.stores.resolvedLocation.get()?.href)
+      ) {
         match.error = undefined
       }
       match._notFound = _notFound

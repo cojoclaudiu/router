@@ -678,14 +678,16 @@ render. Every non-selected failed attempt stays invalid and must reload rather
 than becoming fresh cache data. Semantic `parentMatchPromise` snapshots still
 expose each loader's own outcome to its descendants.
 
-No error-over-not-found sort is performed. The selected not-found is moved to
-its effective not-found boundary; an untargeted not-found searches eligible
-ancestors, while a targeted not-found respects its target.
+Not-found resolution searches from the explicit target or throwing index up
+to root. Without a route boundary, the default fallback uses the target's
+slot, capped at the throwing route for serial failures. Only the selected
+match gets an error with its resolved route ID; the shared cause is unchanged.
 
-A global path miss is terminal by `_notFound` even when the selected match
-remains successful and has no error attached. An explicit not-found reduced to
-root also attaches its error there. Both forms cap rendering and hydration and
-produce a 404 response.
+The root and layouts above both the target and throwing route render in
+their outlet (`_notFound: true`). Their own loaders are part of the required
+prefix. Other non-root boundaries replace the component (`status: 'notFound'`).
+Both forms cap rendering and produce a 404. A global path miss also uses the
+outlet, without an attached error.
 
 For a fuzzy global miss, synchronous matching installs the best boundary visible
 from eager route options. Before contextualization, client and server feed that
